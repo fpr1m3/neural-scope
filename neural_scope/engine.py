@@ -193,9 +193,12 @@ class PyTorchInferenceEngine:
             print(f"[neural-scope] Loading tokenizer: {model_id}")
             self.tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=False)
 
+            major_ver = int(transformers.__version__.split(".", 1)[0])
+            dtype_key = "dtype" if major_ver >= 5 else "torch_dtype"
             load_kwargs: dict[str, Any] = {
                 "attn_implementation": "eager",  # Required so output_attentions=True returns weights
                 "low_cpu_mem_usage": True,
+                dtype_key: self.dtype,
             }
             if self.load_in_4bit:
                 from transformers import BitsAndBytesConfig
@@ -206,11 +209,13 @@ class PyTorchInferenceEngine:
                     bnb_4bit_quant_type="nf4",
                     bnb_4bit_use_double_quant=True,
                 )
-                load_kwargs["device_map"] = "auto"
-            else:
-                major_ver = int(transformers.__version__.split(".", 1)[0])
-                dtype_key = "dtype" if major_ver >= 5 else "torch_dtype"
-                load_kwargs[dtype_key] = self.dtype
+                # On single-GPU setups (e.g. 24 GB RTX 4090), pin directly to the active GPU
+                # rather than "auto", which applies a double 0.9*0.9 safety discount and can
+                # falsely spill lm_head to CPU for ~16-17 GB 4-bit MoE models.
+                if torch.cuda.device_count() == 1:
+                    load_kwargs["device_map"] = {"": torch.cuda.current_device()}
+                else:
+                    load_kwargs["device_map"] = "auto"
 
             quant_tag = "4-bit NF4" if self.load_in_4bit else str(self.dtype).replace("torch.", "")
             print(
