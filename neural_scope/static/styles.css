@@ -59,11 +59,14 @@ html, body {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .brand-mark {
   width: 18px;
   height: 18px;
+  flex-shrink: 0;
   border-radius: 4px;
   background: linear-gradient(135deg, var(--cyan), var(--amber));
   box-shadow: 0 0 14px rgba(56, 232, 255, 0.45);
@@ -71,8 +74,9 @@ html, body {
 
 .brand-text {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
+  min-width: 0;
 }
 
 .brand-name {
@@ -81,6 +85,8 @@ html, body {
   letter-spacing: 0.12em;
   font-size: 13px;
   color: var(--text);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .brand-sub {
@@ -91,12 +97,18 @@ html, body {
   border-radius: 4px;
   background: var(--surface-elev);
   border: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .telemetry-strip {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
+  flex-shrink: 0;
+  margin-left: 12px;
 }
 
 .metric {
@@ -104,6 +116,8 @@ html, body {
   flex-direction: column;
   align-items: flex-end;
   line-height: 1.15;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .metric-label {
@@ -1026,6 +1040,100 @@ html, body {
   border-color: #ffe66d;
   background: rgba(255, 214, 70, 0.22);
   box-shadow: 0 0 10px rgba(255, 214, 70, 0.35), inset 0 -2px 0 rgba(255, 190, 60, var(--attn));
+}
+
+/* Logit Lens Canvas & Ambient Sparkline */
+#lens-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: crosshair;
+}
+
+.layer-rail.lens-aligned {
+  padding-top: 24px;
+  padding-bottom: 50px;
+}
+
+.layer-energy-fill.lens-fill {
+  background: linear-gradient(90deg, rgba(56, 232, 255, 0.45), rgba(46, 230, 166, 0.95));
+}
+
+.layer-row-bar.crystallize-mark {
+  box-shadow: inset 2px 0 0 var(--emerald);
+  color: var(--emerald);
+}
+
+.logits-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lens-pill {
+  border: 1px solid rgba(46, 230, 166, 0.42);
+  background: rgba(46, 230, 166, 0.12);
+  color: var(--emerald);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.lens-pill:hover {
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+
+.lens-pill.layer-active {
+  border-color: rgba(56, 232, 255, 0.55);
+  background: rgba(56, 232, 255, 0.16);
+  color: var(--cyan);
+}
+
+.logit-row.target-match .logit-tok {
+  border-color: rgba(46, 230, 166, 0.55);
+  background: rgba(46, 230, 166, 0.12);
+  color: #e9fff6;
+}
+
+.logit-row.target-match .logit-bar-fill {
+  background: linear-gradient(90deg, var(--emerald), var(--amber));
+}
+
+.lens-sparkline-wrap {
+  padding: 6px 10px 8px;
+  border-top: 1px solid var(--border);
+  background: rgba(8, 12, 20, 0.85);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.lens-sparkline-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+
+.lens-sparkline-meta {
+  color: var(--emerald);
+  font-weight: 600;
+}
+
+#lens-sparkline {
+  width: 100%;
+  height: 34px;
+  display: block;
+  border-radius: 4px;
+  border: 1px solid rgba(28, 37, 54, 0.9);
 }
 
 @media (max-width: 1100px) {

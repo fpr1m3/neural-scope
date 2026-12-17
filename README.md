@@ -15,7 +15,8 @@ Watch live **MoE Expert Routing Matrices (`48L × 128E` Top-8)**, **3D Expert Ci
 - **MoE Telemetry Inspector & Clickable Expert Filtering:** Live per-layer router entropy, Jaccard expert turnover (`% changed vs. prev token`), hottest session experts, per-layer Top-K weight bars, and **click-to-pin any Expert `(L, E)`** to highlight every token in `LIVE OUTPUT` and the Attention Token Rail that routed through it.
 - **Full-Network WebGL2 Neuron Matrix (2D & 3D Stack):** Streams every layer's SwiGLU MLP / MoE MLP output or residual stream over a zero-copy binary WebSocket (`uint8` `R8` GPU texture) with GPU-side EMA **Delta Z-score** vs. **Raw** mode.
 - **Live Attention Arcs:** HiDPI Canvas2D Bézier arcs synced with layer selection, a clickable **per-head sharpness strip**, and a one-click **Hide BOS Sink** toggle.
-- **Time-Travel Scrubber & Cadence Throttle:** Throttle streams to 1.5–12 tok/s, pause/step token-by-token, or scrub backward across 256 frames (updating both current routing and cumulative session heatmaps to the exact scrubbed token).
+- **Live Logit Lens (Layer Cascade & Token × Layer Matrix):** Projects each layer's captured residual stream through the model's final `norm` + `lm_head` in chunked GPU passes to watch the next token crystallize layer-by-layer—with Top-4 candidates, target rank & probability curves, router-aligned entropy/KL depth charts, a classic nostalgebraist **Token × Layer** heatmap, and an always-on ambient sparkline in `NEXT-TOKEN LOGITS` that syncs when soloing any layer.
+- **Time-Travel Scrubber & Cadence Throttle:** Throttle streams to 1.5–12 tok/s, pause/step token-by-token, or scrub backward across 256 frames (updating current routing, cumulative session heatmaps, and Logit Lens trajectories to the exact scrubbed token).
 - **Zero Frontend Build Step:** Pure ES modules + WebGL2 + Canvas2D served straight from FastAPI.
 
 ---
@@ -126,15 +127,17 @@ uv run neural-scope --model Qwen/Qwen3-4B-Instruct-2507
 | `←` / `→` | Scrub backward / forward through token history |
 | `↑` / `↓` | Solo previous / next transformer layer (synced across MoE / Neurons & Attention) |
 | `3` | Toggle 2D Matrix ↔ 3D Expert Circuits / 3D Layer Stack |
+| `L` | Toggle Live Logit Lens (Layer Cascade / Token × Layer Matrix) |
 | `R` | Reset zoom, pan, layer selection, and pinned expert |
 
 ---
 
 ## Architecture & Under the Hood
 
-1. **Zero-Stall PyTorch Hooks (`neural_scope/hooks.py`):**
+1. **Zero-Stall PyTorch Hooks & Logit Lens (`neural_scope/hooks.py`):**
    - **MoE models:** Hooks each MoE layer's router (`mlp.gate` / `block_sparse_moe.router`), the active MoE block output, and each decoder layer's residual output (plus optional shared experts when present). Computes softmax probabilities, sorted Top-K indices/weights, normalized per-layer router entropy $H_l \in [0, 1]$, Jaccard expert turnover vs. the previous token, and cumulative session expert counts **on-device in one batched `.cpu()` transfer per token**—without copying or materializing full expert weights.
    - **Dense models:** Pre-hooks `mlp.down_proj` (exact post-SwiGLU activations `SiLU(gate(x)) * up(x)`) plus residual stream outputs with GPU-side EMA Delta Z-score normalization.
+   - **Live Logit Lens:** Projects every layer's captured residual stream through the model's final norm (`model.norm` / `transformer.ln_f`) and output head (`lm_head` / `get_output_embeddings()`, respecting Granite `logits_scaling` and Gemma `final_logit_softcapping`) in reverse chunks (`chunk_size=16`) to compute per-layer Top-5 probabilities, target token rank, crystallization layer, entropy, and KL divergence to the final layer in a single batched `.cpu()` transfer.
 2. **4-bit NF4 Fused 3D MoE Quantizer (`neural_scope/quant_moe.py`):**
    - In `transformers` v5+, MoE blocks store all experts as fused 3D `nn.Parameter` tensors (`gate_up_proj`, `down_proj`), which stock `bitsandbytes` (`replace_with_bnb_linear`) skips.
    - `enable_bnb_4bit_fused_moe()` swaps fused 3D expert blocks on `meta` device with `NF4Experts3D`, reports `0.5` bytes/param during `device_map` planning, quantizes each layer's experts on the fly as shards load (supporting both fused 3D and legacy per-expert `experts.{e}.gate/up/down_proj` Hugging Face checkpoints), and dequantizes only the active Top-K experts during forward.
@@ -146,7 +149,7 @@ uv run neural-scope --model Qwen/Qwen3-4B-Instruct-2507
      ```text
      [0..4)     uint32   magic ("NSCP" = 0x5043534E)
      [4..8)     uint32   header_len
-     [8..+H)    UTF-8    JSON metadata (step, token, layer_stats, top_logits, top_neurons, optional moe)
+     [8..+H)    UTF-8    JSON metadata (step, token, layer_stats, top_logits, top_neurons, optional moe, optional logit_lens)
      [..+N)     uint8[]  neurons_u8   [n_layers, n_neurons]  (128 = 0.0 signed)
      [..+A)     uint8[]  attention_u8 [n_layers, n_heads, attn_len]
      [..+R)     uint8[]  router_u8    [n_layers, n_experts]  (optional, MoE models only)
@@ -156,7 +159,7 @@ uv run neural-scope --model Qwen/Qwen3-4B-Instruct-2507
 
 ## Development & Tests
 
-Run the full test suite (covers dense `Qwen3ForCausalLM`, pure & hybrid `Qwen3MoeForCausalLM`, fused & legacy per-expert 4-bit NF4 MoE loading, binary protocol round-trip, and FastAPI WebSocket streaming):
+Run the full test suite (covers dense `Qwen3ForCausalLM`, pure & hybrid `Qwen3MoeForCausalLM`, Live Logit Lens exact projection verification, fused & legacy per-expert 4-bit NF4 MoE loading, binary protocol round-trip, and FastAPI WebSocket streaming):
 
 ```bash
 uv run --extra dev pytest -v
@@ -167,5 +170,5 @@ uv run --extra dev pytest -v
 - [x] Live Attention Arcs with Head Sharpness Strip & BOS Sink Toggle
 - [x] Real-time MoE Routing Matrix, Session Heatmap, 3D Expert Circuit Pathways & Clickable Expert Inspection
 - [x] 4-bit NF4 Quantization for Fused 3D MoE Models on `transformers` v5+
-- [ ] **Live Logit Lens:** Project each layer's captured residual stream through `norm` + `lm_head` to watch the predicted token crystallize layer-by-layer.
+- [x] **Live Logit Lens:** Project each layer's captured residual stream through `norm` + `lm_head` to watch the predicted token crystallize layer-by-layer (Layer Cascade + Token × Layer Matrix + ambient sparkline).
 - [ ] **Sparse Autoencoder (SAE) Features:** Plug-in SAE encoder to overlay human-interpretable concepts alongside raw neurons and routed experts.

@@ -81,6 +81,7 @@ def create_app(engine: Any) -> FastAPI:
                     controls = LiveControls(
                         source=msg.get("source", "mlp"),
                         norm_mode=msg.get("norm_mode", "delta"),
+                        logit_lens=bool(msg.get("logit_lens", True)),
                         max_tps=float(msg.get("max_tps", 0.0)),
                     )
                     cfg = GenerationConfig(
@@ -93,6 +94,7 @@ def create_app(engine: Any) -> FastAPI:
                         enable_thinking=bool(msg.get("enable_thinking", False)),
                         source=controls.source,
                         norm_mode=controls.norm_mode,
+                        logit_lens=controls.logit_lens,
                         max_tps=controls.max_tps,
                     )
                     gen_task = asyncio.create_task(_run_generation(cfg))
@@ -116,10 +118,12 @@ def create_app(engine: Any) -> FastAPI:
                     controls.wake()
 
                 elif cmd == "config":
-                    if "source" in msg and msg["source"] in ("mlp", "residual", "experts"):
+                    if "source" in msg and msg["source"] in ("mlp", "residual", "experts", "logit_lens"):
                         controls.source = msg["source"]
                     if "norm_mode" in msg and msg["norm_mode"] in ("delta", "raw"):
                         controls.norm_mode = msg["norm_mode"]
+                    if "logit_lens" in msg:
+                        controls.logit_lens = bool(msg["logit_lens"])
                     if "max_tps" in msg:
                         controls.max_tps = max(0.0, float(msg["max_tps"]))
         except WebSocketDisconnect:

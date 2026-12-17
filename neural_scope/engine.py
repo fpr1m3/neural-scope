@@ -32,8 +32,9 @@ class GenerationConfig:
     repetition_penalty: float = 1.08
     use_chat_template: bool = True
     enable_thinking: bool = False
-    source: str = "mlp"        # "mlp" | "residual"
+    source: str = "mlp"        # "mlp" | "residual" | "experts" | "logit_lens"
     norm_mode: str = "delta"   # "delta" | "raw"
+    logit_lens: bool = True    # Project residual stream through norm + lm_head per layer
     max_tps: float = 0.0       # 0 = unlimited; >0 = throttle to target tokens/sec
     max_attn_tokens: int = 512
 
@@ -44,6 +45,7 @@ class LiveControls:
 
     source: str = "mlp"
     norm_mode: str = "delta"
+    logit_lens: bool = True
     max_tps: float = 0.0
     paused: bool = False
     step_once: bool = False
@@ -258,6 +260,8 @@ class PyTorchInferenceEngine:
         self.moe_top_k = self.hooks.moe_top_k
         self.has_shared_expert = self.hooks.has_shared_expert
         self.moe_layers = self.hooks.moe_layers
+        self.has_logit_lens = self.hooks.has_logit_lens
+        self._tok_cache: dict[int, str] = {}
 
         if self.is_moe:
             shared_str = " + shared" if self.has_shared_expert else ""
@@ -291,6 +295,7 @@ class PyTorchInferenceEngine:
             "moe_top_k": self.moe_top_k,
             "has_shared_expert": self.has_shared_expert,
             "moe_layers": self.moe_layers,
+            "has_logit_lens": self.has_logit_lens,
         }
 
     def _encode_prompt(self, cfg: GenerationConfig) -> list[int]:
@@ -314,7 +319,23 @@ class PyTorchInferenceEngine:
         return ids if ids else [self.tokenizer.bos_token_id or 0]
 
     def _decode_token(self, token_id: int) -> str:
-        return self.tokenizer.decode([token_id], skip_special_tokens=False)
+        cached = self._tok_cache.get(token_id)
+        if cached is not None:
+            return cached
+        decoded = self.tokenizer.decode([token_id], skip_special_tokens=False)
+        if len(self._tok_cache) < 32768:
+            self._tok_cache[token_id] = decoded
+        return decoded
+
+    def _attach_logit_lens_tokens(self, lens: dict[str, Any] | None) -> dict[str, Any] | None:
+        if lens is None:
+            return None
+        lens["target_text"] = self._decode_token(int(lens["target_id"]))
+        lens["topk_tokens"] = [
+            [self._decode_token(int(tid)) for tid in row]
+            for row in lens["topk_ids"]
+        ]
+        return lens
 
     async def stream_generate(
         self,
@@ -347,7 +368,11 @@ class PyTorchInferenceEngine:
                     output_attentions=True,
                     return_dict=True,
                 )
-                collected = self.hooks.collect(source=controls.source, norm_mode=controls.norm_mode)
+                collected = self.hooks.collect(
+                    source=controls.source,
+                    norm_mode=controls.norm_mode,
+                    logit_lens=controls.logit_lens,
+                )
                 attn_u8, attn_offset = _pack_attentions(outputs.attentions, cfg.max_attn_tokens)
                 next_id, top5 = _sample_next_token(
                     outputs.logits[0, -1, :],
@@ -363,6 +388,8 @@ class PyTorchInferenceEngine:
             dt_ms = (time.perf_counter() - t0) * 1000.0
             for item in top5:
                 item["text"] = self._decode_token(item["id"])
+            if collected.logit_lens is not None:
+                self._attach_logit_lens_tokens(collected.logit_lens)
             return past_kv_out, collected, attn_u8, attn_offset, next_id, top5, dt_ms
 
         past_kv, collected, attn_u8, attn_offset, next_id, top5, dt_ms = await asyncio.to_thread(_prefill_step)
@@ -386,6 +413,8 @@ class PyTorchInferenceEngine:
         }
         if collected.moe is not None:
             prefill_meta["moe"] = collected.moe
+        if collected.logit_lens is not None:
+            prefill_meta["logit_lens"] = collected.logit_lens
 
         # Emit prefill boundary frame (last prompt token predicting first generated token)
         yield ActivationFrame(
@@ -421,7 +450,11 @@ class PyTorchInferenceEngine:
                     "return_dict": True,
                 }
                 outputs = self.model(**fwd_kwargs)
-                collected_s = self.hooks.collect(source=controls.source, norm_mode=controls.norm_mode)
+                collected_s = self.hooks.collect(
+                    source=controls.source,
+                    norm_mode=controls.norm_mode,
+                    logit_lens=controls.logit_lens,
+                )
                 attn_s, offset_s = _pack_attentions(outputs.attentions, cfg.max_attn_tokens)
                 nxt_id, top5_s = _sample_next_token(
                     outputs.logits[0, -1, :],
@@ -437,6 +470,8 @@ class PyTorchInferenceEngine:
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             for item in top5_s:
                 item["text"] = self._decode_token(item["id"])
+            if collected_s.logit_lens is not None:
+                self._attach_logit_lens_tokens(collected_s.logit_lens)
             return past_kv_s, collected_s, attn_s, offset_s, nxt_id, top5_s, elapsed_ms
 
         ema_tps = 0.0
@@ -485,6 +520,8 @@ class PyTorchInferenceEngine:
             }
             if collected.moe is not None:
                 frame_meta["moe"] = collected.moe
+            if collected.logit_lens is not None:
+                frame_meta["logit_lens"] = collected.logit_lens
 
             yield ActivationFrame(
                 meta=frame_meta,
@@ -697,6 +734,7 @@ class DemoInferenceEngine:
             "moe_top_k": 0,
             "has_shared_expert": False,
             "moe_layers": [],
+            "has_logit_lens": True,
         }
 
     def _pick_script(self, prompt: str) -> list[str]:
@@ -706,6 +744,202 @@ class DemoInferenceEngine:
         if any(k in low for k in ("poem", "metaphor", "story", "orchestra", "creative", "music")):
             return _DEMO_SCRIPTS[2][1]
         return _DEMO_SCRIPTS[0][1]
+
+    def _synth_logit_lens(
+        self,
+        step: int,
+        cur_token: str,
+        top_logits: list[dict[str, Any]],
+        regime: str | None = None,
+    ) -> dict[str, Any]:
+        """Synthesize a realistic layer-by-layer Logit Lens crystallization trajectory."""
+        L = self.n_layers
+        K = 5
+        target_id = int(top_logits[0]["id"])
+        target_text = str(top_logits[0]["text"])
+        final_p = float(top_logits[0]["prob"])
+
+        seed = (abs(hash(target_text)) + abs(hash(cur_token)) * 31 + step * 4099) & 0xFFFFFFFF
+        rng = np.random.default_rng(seed)
+
+        # Easy syntax/punctuation crystallizes earlier; content/code/math crystallizes deeper
+        stripped = target_text.strip()
+        is_simple = len(stripped) <= 2 or stripped.lower() in ("the", "of", "in", "to", "and", "a", "for")
+        if is_simple or regime in ("syntax", "punct"):
+            c_frac = float(rng.uniform(0.42, 0.60))
+        else:
+            c_frac = float(rng.uniform(0.58, 0.80))
+        c_layer = max(1, min(L - 1, int(round(c_frac * (L - 1)))))
+
+        early_pool = [cur_token, " the", ",", "\n", " of", " and", " to", " in", " a", " is", " that", "."]
+        mid_pools: dict[str, list[str]] = {
+            "code": [" def", " return", " torch", "(", " =", " self", " Tensor", " dim", " x", " if"],
+            "math": [" =", " 8", " log", " Σ", " p", " 128", " ×", " +", " -1", " k"],
+            "think": [" layer", " route", " token", " expert", " weight", " flow", " step", " model", " norm"],
+            "prose": [" light", " stream", " voice", " layer", " wave", " pattern", " glass", " memory", " chord"],
+            "syntax": [" the", " that", " with", " from", " into", " for", " each", " while", " and"],
+            "punct": [".", ",", ":", ")", "\n", "—", ";", " ("],
+        }
+        mid_pool = mid_pools.get(regime or "", mid_pools["think"])
+        runner_ups = [item["text"] for item in top_logits[1:]]
+        runner_ids = [int(item["id"]) for item in top_logits[1:]]
+
+        # Stable competing candidate during mid-layers before crystallization
+        decoy_1 = mid_pool[int(seed % len(mid_pool))]
+        decoy_2 = mid_pool[int((seed // 7 + 3) % len(mid_pool))]
+        if decoy_1 == target_text:
+            decoy_1 = runner_ups[0] if runner_ups else " the"
+        if decoy_2 in (target_text, decoy_1):
+            decoy_2 = runner_ups[1] if len(runner_ups) > 1 else " of"
+
+        topk_ids: list[list[int]] = []
+        topk_tokens: list[list[str]] = []
+        topk_probs: list[list[float]] = []
+        target_probs: list[float] = []
+        target_ranks: list[int] = []
+        entropies: list[float] = []
+        kl_vals: list[float] = []
+
+        for l in range(L):
+            depth = l / max(1, L - 1)
+            # Smooth sigmoid emergence of target token probability around c_layer
+            x_sig = (l - c_layer) / max(1.5, L * 0.10)
+            sig = 1.0 / (1.0 + math.exp(-x_sig))
+            noise = float(rng.uniform(-0.015, 0.015))
+            if l == L - 1:
+                t_prob = final_p
+            else:
+                t_prob = float(np.clip(0.002 + (final_p - 0.002) * (sig ** 1.15) + noise * depth, 0.001, 0.96))
+
+            if l >= c_layer:
+                # Crystallized: target_text is rank #1
+                t_rank = 1
+                row_toks = [target_text]
+                row_ids = [target_id]
+                # Fill remaining 4 candidates from final runner-ups + mid decoy
+                extras = list(zip(runner_ids, runner_ups))
+                for rid, rtok in extras:
+                    if rtok not in row_toks and len(row_toks) < K:
+                        row_toks.append(rtok)
+                        row_ids.append(rid)
+                while len(row_toks) < K:
+                    row_toks.append(early_pool[len(row_toks) % len(early_pool)])
+                    row_ids.append(500 + len(row_toks))
+
+                rem = max(0.02, 1.0 - t_prob)
+                if l == L - 1:
+                    row_probs = [float(item["prob"]) for item in top_logits[:K]]
+                else:
+                    w_rest = np.array([0.42, 0.26, 0.18, 0.14], dtype=np.float32)
+                    rest = (rem * 0.78 * w_rest).tolist()
+                    # Ensure top-1 strictly exceeds #2
+                    rest = [min(p, t_prob * 0.92) for p in rest]
+                    row_probs = [t_prob] + rest[: K - 1]
+            elif depth < 0.28:
+                # Early layers: lexical echo & diffuse syntactic guesses
+                idx0 = int((seed + l * 5) % len(early_pool))
+                cands = []
+                for j in range(K):
+                    cand = early_pool[(idx0 + j * 3) % len(early_pool)]
+                    if cand == target_text:
+                        cand = early_pool[(idx0 + j * 3 + 1) % len(early_pool)]
+                    if cand not in cands:
+                        cands.append(cand)
+                while len(cands) < K:
+                    cands.append(" the")
+                row_toks = cands[:K]
+                row_ids = [400 + (abs(hash(t)) % 9000) for t in row_toks]
+                p0 = float(rng.uniform(0.05, 0.14))
+                row_probs = [p0, p0 * 0.76, p0 * 0.58, p0 * 0.44, p0 * 0.34]
+                t_prob = min(t_prob, row_probs[-1] * 0.4)
+                t_rank = int(round(max(12, 850 * math.exp(-depth * 7.5) + rng.uniform(0, 40))))
+            else:
+                # Middle layers: semantic contenders compete while target climbs rapidly
+                progress = (l - 0.28 * (L - 1)) / max(1.0, c_layer - 0.28 * (L - 1))
+                progress = float(np.clip(progress, 0.0, 1.0))
+                lead_tok = decoy_1 if progress < 0.65 else (runner_ups[0] if runner_ups else decoy_1)
+                if lead_tok == target_text:
+                    lead_tok = decoy_2
+                p_lead = float(np.clip(0.16 + 0.16 * math.sin(progress * math.pi) + rng.uniform(-0.02, 0.02), 0.10, 0.40))
+                t_prob = min(t_prob, p_lead * (0.35 + 0.58 * progress))
+
+                row_toks = [lead_tok]
+                row_ids = [600 + (abs(hash(lead_tok)) % 9000)]
+
+                if progress > 0.38:
+                    # Target breaks into Top-5 (climbing from #5 -> #2)
+                    t_rank = max(2, int(round(5 - 3 * progress)))
+                    others = [decoy_2, *(r for r in runner_ups if r not in (lead_tok, target_text)), " the", " of", ","]
+                    for ot in others:
+                        if ot not in row_toks and ot != target_text and len(row_toks) < K - 1:
+                            row_toks.append(ot)
+                            row_ids.append(700 + (abs(hash(ot)) % 9000))
+                    insert_pos = min(len(row_toks), max(1, t_rank - 1))
+                    row_toks.insert(insert_pos, target_text)
+                    row_ids.insert(insert_pos, target_id)
+                    row_toks = row_toks[:K]
+                    row_ids = row_ids[:K]
+                    # Build monotonic descending probabilities matching t_rank
+                    row_probs = []
+                    for pos in range(K):
+                        if pos == 0:
+                            row_probs.append(p_lead)
+                        elif pos == insert_pos:
+                            row_probs.append(t_prob)
+                        else:
+                            frac = 0.82 - 0.14 * pos
+                            row_probs.append(max(0.015, p_lead * frac))
+                    # Keep sorted descending while keeping target at insert_pos
+                    order = np.argsort(-np.array(row_probs))
+                    row_toks = [row_toks[i] for i in order]
+                    row_ids = [row_ids[i] for i in order]
+                    row_probs = [row_probs[i] for i in order]
+                    t_rank = row_ids.index(target_id) + 1
+                    t_prob = row_probs[t_rank - 1]
+                else:
+                    t_rank = max(6, int(round(45 * (1.0 - progress) + 6)))
+                    others = [decoy_2, *runner_ups, " the", " of", ","]
+                    for ot in others:
+                        if ot not in row_toks and ot != target_text and len(row_toks) < K:
+                            row_toks.append(ot)
+                            row_ids.append(700 + (abs(hash(ot)) % 9000))
+                    row_probs = [p_lead, p_lead * 0.72, p_lead * 0.52, p_lead * 0.38, p_lead * 0.27]
+
+            # Normalized entropy & KL to final layer
+            ent = float(np.clip(0.90 - 0.68 * (depth ** 1.25) - 0.18 * t_prob + rng.uniform(-0.02, 0.02), 0.08, 0.96))
+            if l == L - 1:
+                kl = 0.0
+            else:
+                kl = float(max(0.02, 7.8 * ((1.0 - depth) ** 1.65) + max(0.0, (final_p - t_prob) * 2.4)))
+
+            topk_ids.append(row_ids[:K])
+            topk_tokens.append(row_toks[:K])
+            topk_probs.append([round(float(p), 4) for p in row_probs[:K]])
+            target_probs.append(round(float(t_prob), 4))
+            target_ranks.append(int(t_rank))
+            entropies.append(round(ent, 4))
+            kl_vals.append(round(kl, 3))
+
+        # Recompute exact crystallize_layer from generated topk_ids
+        exact_c_layer = L - 1
+        for li in range(L - 1, -1, -1):
+            if topk_ids[li][0] == target_id:
+                exact_c_layer = li
+            else:
+                break
+
+        return {
+            "target_id": target_id,
+            "target_text": target_text,
+            "crystallize_layer": exact_c_layer,
+            "topk_ids": topk_ids,
+            "topk_tokens": topk_tokens,
+            "topk_probs": topk_probs,
+            "target_probs": target_probs,
+            "target_ranks": target_ranks,
+            "entropy": entropies,
+            "kl_to_final": kl_vals,
+        }
 
     def _synth_neurons(
         self, step: int, token_text: str, source: str, norm_mode: str
@@ -865,34 +1099,44 @@ class DemoInferenceEngine:
 
         # Prefill frame
         t0 = time.perf_counter()
-        u8, stats, top_n = self._synth_neurons(0, tokens[-1], controls.source, controls.norm_mode)
+        eff_src = "residual" if controls.source in ("experts", "logit_lens") else controls.source
+        u8, stats, top_n = self._synth_neurons(0, tokens[-1], eff_src, controls.norm_mode)
         attn_u8 = self._synth_attention(tokens, 0)
-        dt_ms = (time.perf_counter() - t0) * 1000.0
         first_tok = script[0] if script else "."
+        prefill_top_logits = [
+            {"id": 100, "text": first_tok, "prob": 0.64},
+            {"id": 101, "text": " The", "prob": 0.16},
+            {"id": 102, "text": " In", "prob": 0.09},
+            {"id": 103, "text": " To", "prob": 0.06},
+            {"id": 104, "text": " Here", "prob": 0.05},
+        ]
+        prefill_lens = (
+            self._synth_logit_lens(0, tokens[-1], prefill_top_logits)
+            if controls.logit_lens
+            else None
+        )
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        prefill_meta: dict[str, Any] = {
+            "type": "frame",
+            "step": 0,
+            "token_index": len(tokens) - 1,
+            "token_id": 151645,
+            "token_text": tokens[-1],
+            "is_prompt": True,
+            "seq_len": len(tokens),
+            "attn_offset": 0,
+            "step_ms": round(dt_ms, 2),
+            "tok_per_sec": round(1000.0 / max(dt_ms, 0.5), 1),
+            "source": controls.source,
+            "norm_mode": controls.norm_mode,
+            "layer_stats": stats,
+            "top_neurons": top_n,
+            "top_logits": prefill_top_logits,
+        }
+        if prefill_lens is not None:
+            prefill_meta["logit_lens"] = prefill_lens
         yield ActivationFrame(
-            meta={
-                "type": "frame",
-                "step": 0,
-                "token_index": len(tokens) - 1,
-                "token_id": 151645,
-                "token_text": tokens[-1],
-                "is_prompt": True,
-                "seq_len": len(tokens),
-                "attn_offset": 0,
-                "step_ms": round(dt_ms, 2),
-                "tok_per_sec": round(1000.0 / max(dt_ms, 0.5), 1),
-                "source": controls.source,
-                "norm_mode": controls.norm_mode,
-                "layer_stats": stats,
-                "top_neurons": top_n,
-                "top_logits": [
-                    {"id": 100, "text": first_tok, "prob": 0.64},
-                    {"id": 101, "text": " The", "prob": 0.16},
-                    {"id": 102, "text": " In", "prob": 0.09},
-                    {"id": 103, "text": " To", "prob": 0.06},
-                    {"id": 104, "text": " Here", "prob": 0.05},
-                ],
-            },
+            meta=prefill_meta,
             neurons_u8=u8,
             attention_u8=attn_u8,
         )
@@ -910,11 +1154,24 @@ class DemoInferenceEngine:
 
             t0 = time.perf_counter()
             tokens.append(tok)
-            u8, stats, top_n = self._synth_neurons(step, tok, controls.source, controls.norm_mode)
+            eff_src = "residual" if controls.source in ("experts", "logit_lens") else controls.source
+            u8, stats, top_n = self._synth_neurons(step, tok, eff_src, controls.norm_mode)
             attn_u8 = self._synth_attention(tokens, step)
+            next_preview = script[step] if step < len(script) else "<|im_end|>"
+            step_top_logits = [
+                {"id": 2000 + step, "text": next_preview, "prob": 0.58},
+                {"id": 2001, "text": " the", "prob": 0.14},
+                {"id": 2002, "text": " of", "prob": 0.11},
+                {"id": 2003, "text": ",", "prob": 0.09},
+                {"id": 2004, "text": " in", "prob": 0.08},
+            ]
+            step_lens = (
+                self._synth_logit_lens(step, tok, step_top_logits)
+                if controls.logit_lens
+                else None
+            )
             compute_ms = (time.perf_counter() - t0) * 1000.0
 
-            next_preview = script[step] if step < len(script) else "<|im_end|>"
             target_tps = controls.max_tps if controls.max_tps > 0 else default_tps
             target_dt = 1.0 / target_tps
             remaining = target_dt - (time.perf_counter() - t0)
@@ -922,30 +1179,27 @@ class DemoInferenceEngine:
                 await asyncio.sleep(remaining)
 
             total_ms = (time.perf_counter() - t0) * 1000.0
+            step_meta: dict[str, Any] = {
+                "type": "frame",
+                "step": step,
+                "token_index": len(tokens) - 1,
+                "token_id": 1000 + step,
+                "token_text": tok,
+                "is_prompt": False,
+                "seq_len": len(tokens),
+                "attn_offset": 0,
+                "step_ms": round(compute_ms, 2),
+                "tok_per_sec": round(1000.0 / max(total_ms, 0.5), 1),
+                "source": controls.source,
+                "norm_mode": controls.norm_mode,
+                "layer_stats": stats,
+                "top_neurons": top_n,
+                "top_logits": step_top_logits,
+            }
+            if step_lens is not None:
+                step_meta["logit_lens"] = step_lens
             yield ActivationFrame(
-                meta={
-                    "type": "frame",
-                    "step": step,
-                    "token_index": len(tokens) - 1,
-                    "token_id": 1000 + step,
-                    "token_text": tok,
-                    "is_prompt": False,
-                    "seq_len": len(tokens),
-                    "attn_offset": 0,
-                    "step_ms": round(compute_ms, 2),
-                    "tok_per_sec": round(1000.0 / max(total_ms, 0.5), 1),
-                    "source": controls.source,
-                    "norm_mode": controls.norm_mode,
-                    "layer_stats": stats,
-                    "top_neurons": top_n,
-                    "top_logits": [
-                        {"id": 2000 + step, "text": next_preview, "prob": 0.58},
-                        {"id": 2001, "text": " the", "prob": 0.14},
-                        {"id": 2002, "text": " of", "prob": 0.11},
-                        {"id": 2003, "text": ",", "prob": 0.09},
-                        {"id": 2004, "text": " in", "prob": 0.08},
-                    ],
-                },
+                meta=step_meta,
                 neurons_u8=u8,
                 attention_u8=attn_u8,
             )
@@ -1123,6 +1377,7 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
             "moe_top_k": self.moe_top_k,
             "has_shared_expert": False,
             "moe_layers": self.moe_layers,
+            "has_logit_lens": True,
         }
 
     def _pick_moe_script(self, prompt: str) -> list[tuple[str, str]]:
@@ -1251,38 +1506,48 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
 
         # Prefill frame
         t0 = time.perf_counter()
-        eff_src = "residual" if controls.source == "experts" else controls.source
+        eff_src = "residual" if controls.source in ("experts", "logit_lens") else controls.source
         u8, stats, top_n = self._synth_neurons(0, tokens[-1], eff_src, controls.norm_mode)
         attn_u8 = self._synth_attention(tokens, 0)
         router_u8, moe_meta, prev_mask = self._synth_moe_routing(0, tokens[-1], "syntax", prev_mask, counts)
-        dt_ms = (time.perf_counter() - t0) * 1000.0
         first_tok = script[0][0] if script else "."
+        first_regime = script[0][1] if script else "prose"
+        prefill_top_logits = [
+            {"id": 151667, "text": first_tok, "prob": 0.71},
+            {"id": 101, "text": " Let", "prob": 0.12},
+            {"id": 102, "text": " In", "prob": 0.08},
+            {"id": 103, "text": " Here", "prob": 0.05},
+            {"id": 104, "text": " To", "prob": 0.04},
+        ]
+        prefill_lens = (
+            self._synth_logit_lens(0, tokens[-1], prefill_top_logits, regime=first_regime)
+            if controls.logit_lens
+            else None
+        )
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        prefill_meta: dict[str, Any] = {
+            "type": "frame",
+            "step": 0,
+            "token_index": len(tokens) - 1,
+            "token_id": 151645,
+            "token_text": tokens[-1],
+            "is_prompt": True,
+            "seq_len": len(tokens),
+            "attn_offset": 0,
+            "step_ms": round(dt_ms, 2),
+            "tok_per_sec": round(1000.0 / max(dt_ms, 0.5), 1),
+            "source": controls.source,
+            "norm_mode": controls.norm_mode,
+            "layer_stats": stats,
+            "top_neurons": top_n,
+            "moe": moe_meta,
+            "top_logits": prefill_top_logits,
+        }
+        if prefill_lens is not None:
+            prefill_meta["logit_lens"] = prefill_lens
 
         yield ActivationFrame(
-            meta={
-                "type": "frame",
-                "step": 0,
-                "token_index": len(tokens) - 1,
-                "token_id": 151645,
-                "token_text": tokens[-1],
-                "is_prompt": True,
-                "seq_len": len(tokens),
-                "attn_offset": 0,
-                "step_ms": round(dt_ms, 2),
-                "tok_per_sec": round(1000.0 / max(dt_ms, 0.5), 1),
-                "source": controls.source,
-                "norm_mode": controls.norm_mode,
-                "layer_stats": stats,
-                "top_neurons": top_n,
-                "moe": moe_meta,
-                "top_logits": [
-                    {"id": 151667, "text": first_tok, "prob": 0.71},
-                    {"id": 101, "text": " Let", "prob": 0.12},
-                    {"id": 102, "text": " In", "prob": 0.08},
-                    {"id": 103, "text": " Here", "prob": 0.05},
-                    {"id": 104, "text": " To", "prob": 0.04},
-                ],
-            },
+            meta=prefill_meta,
             neurons_u8=u8,
             attention_u8=attn_u8,
             router_u8=router_u8,
@@ -1301,13 +1566,26 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
 
             t0 = time.perf_counter()
             tokens.append(tok)
-            eff_src = "residual" if controls.source == "experts" else controls.source
+            eff_src = "residual" if controls.source in ("experts", "logit_lens") else controls.source
             u8, stats, top_n = self._synth_neurons(step, tok, eff_src, controls.norm_mode)
             attn_u8 = self._synth_attention(tokens, step)
             router_u8, moe_meta, prev_mask = self._synth_moe_routing(step, tok, regime, prev_mask, counts)
+            next_preview = script[step][0] if step < len(script) else "<|im_end|>"
+            next_regime = script[step][1] if step < len(script) else regime
+            step_top_logits = [
+                {"id": 3000 + step, "text": next_preview, "prob": 0.62},
+                {"id": 3001, "text": " the", "prob": 0.13},
+                {"id": 3002, "text": " of", "prob": 0.10},
+                {"id": 3003, "text": ",", "prob": 0.08},
+                {"id": 3004, "text": " in", "prob": 0.07},
+            ]
+            step_lens = (
+                self._synth_logit_lens(step, tok, step_top_logits, regime=next_regime)
+                if controls.logit_lens
+                else None
+            )
             compute_ms = (time.perf_counter() - t0) * 1000.0
 
-            next_preview = script[step][0] if step < len(script) else "<|im_end|>"
             target_tps = controls.max_tps if controls.max_tps > 0 else default_tps
             target_dt = 1.0 / target_tps
             remaining = target_dt - (time.perf_counter() - t0)
@@ -1315,31 +1593,29 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
                 await asyncio.sleep(remaining)
 
             total_ms = (time.perf_counter() - t0) * 1000.0
+            step_meta: dict[str, Any] = {
+                "type": "frame",
+                "step": step,
+                "token_index": len(tokens) - 1,
+                "token_id": 2000 + step,
+                "token_text": tok,
+                "is_prompt": False,
+                "seq_len": len(tokens),
+                "attn_offset": 0,
+                "step_ms": round(compute_ms, 2),
+                "tok_per_sec": round(1000.0 / max(total_ms, 0.5), 1),
+                "source": controls.source,
+                "norm_mode": controls.norm_mode,
+                "layer_stats": stats,
+                "top_neurons": top_n,
+                "moe": moe_meta,
+                "top_logits": step_top_logits,
+            }
+            if step_lens is not None:
+                step_meta["logit_lens"] = step_lens
+
             yield ActivationFrame(
-                meta={
-                    "type": "frame",
-                    "step": step,
-                    "token_index": len(tokens) - 1,
-                    "token_id": 2000 + step,
-                    "token_text": tok,
-                    "is_prompt": False,
-                    "seq_len": len(tokens),
-                    "attn_offset": 0,
-                    "step_ms": round(compute_ms, 2),
-                    "tok_per_sec": round(1000.0 / max(total_ms, 0.5), 1),
-                    "source": controls.source,
-                    "norm_mode": controls.norm_mode,
-                    "layer_stats": stats,
-                    "top_neurons": top_n,
-                    "moe": moe_meta,
-                    "top_logits": [
-                        {"id": 3000 + step, "text": next_preview, "prob": 0.62},
-                        {"id": 3001, "text": " the", "prob": 0.13},
-                        {"id": 3002, "text": " of", "prob": 0.10},
-                        {"id": 3003, "text": ",", "prob": 0.08},
-                        {"id": 3004, "text": " in", "prob": 0.07},
-                    ],
-                },
+                meta=step_meta,
                 neurons_u8=u8,
                 attention_u8=attn_u8,
                 router_u8=router_u8,

@@ -61,6 +61,12 @@ def test_http_and_ws_demo_stream():
         assert frames[-1].neurons_u8.shape == (12, 256)
         assert frames[-1].attention_u8.shape[:2] == (12, 8)
         assert frames[-1].router_u8 is None
+        lens = frames[-1].meta["logit_lens"]
+        assert len(lens["topk_tokens"]) == 12
+        assert len(lens["target_probs"]) == 12
+        assert lens["target_ranks"][-1] == 1
+        assert lens["kl_to_final"][-1] == 0.0
+        assert 0 <= lens["crystallize_layer"] < 12
 
 
 def test_http_and_ws_demo_moe_stream():
@@ -74,6 +80,7 @@ def test_http_and_ws_demo_moe_stream():
     assert r_info.status_code == 200
     info = r_info.json()
     assert info["is_moe"] is True
+    assert info["has_logit_lens"] is True
     assert info["n_layers"] == 48
     assert info["n_experts"] == 128
     assert info["moe_top_k"] == 8
@@ -82,6 +89,7 @@ def test_http_and_ws_demo_moe_stream():
         hello = json.loads(ws.receive_text())
         assert hello["type"] == "model_info"
         assert hello["model"]["is_moe"] is True
+        assert hello["model"]["has_logit_lens"] is True
 
         ws.send_text(
             json.dumps(
@@ -89,8 +97,9 @@ def test_http_and_ws_demo_moe_stream():
                     "type": "generate",
                     "prompt": "Explain Top-8 MoE routing in Python",
                     "max_new_tokens": 6,
-                    "source": "experts",
+                    "source": "logit_lens",
                     "norm_mode": "delta",
+                    "logit_lens": True,
                     "max_tps": 1000,
                 }
             )
@@ -116,3 +125,9 @@ def test_http_and_ws_demo_moe_stream():
         assert last.meta["moe"]["top_k"] == 8
         assert len(last.meta["moe"]["topk_indices"]) == 48
         assert len(last.meta["moe"]["hot_experts"]) > 0
+        lens = last.meta["logit_lens"]
+        assert len(lens["topk_tokens"]) == 48
+        assert len(lens["target_probs"]) == 48
+        assert lens["target_ranks"][-1] == 1
+        assert lens["kl_to_final"][-1] == 0.0
+        assert 0 <= lens["crystallize_layer"] < 48

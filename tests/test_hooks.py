@@ -187,3 +187,97 @@ def test_hybrid_dense_and_moe_qwen3_layers():
     sums = frames[-1].router_u8.astype(np.float32).sum(axis=-1)
     assert sums[0] == 0.0 and sums[2] == 0.0
     assert sums[1] > 230.0 and sums[3] > 230.0
+
+
+def test_logit_lens_matches_final_lm_head_and_respects_toggle():
+    """Verify Logit Lens final layer matches exact model logits on dense & MoE models."""
+    import torch
+
+    model, tok = build_tiny_qwen_model()
+    engine = PyTorchInferenceEngine(
+        model_id="Qwen3-Tiny-Lens",
+        device="cpu",
+        dtype="fp32",
+        model=model,
+        tokenizer=tok,
+    )
+    assert engine.info()["has_logit_lens"] is True
+
+    # Run a direct forward pass on the same prompt to get ground-truth final logits
+    prompt = "Logit lens"
+    prompt_ids = tok.encode(prompt, add_special_tokens=True)
+    with torch.inference_mode():
+        ref_out = model(
+            input_ids=torch.tensor([prompt_ids], dtype=torch.long),
+            return_dict=True,
+        )
+        ref_probs = torch.softmax(ref_out.logits[0, -1, :].float(), dim=-1)
+        ref_top_prob, ref_top_id = torch.topk(ref_probs, k=5)
+
+    async def _run(source: str, logit_lens: bool):
+        cfg = GenerationConfig(
+            prompt=prompt,
+            max_new_tokens=2,
+            temperature=0.0,
+            repetition_penalty=1.0,
+            source=source,
+            logit_lens=logit_lens,
+        )
+        controls = LiveControls(source=source, logit_lens=logit_lens)
+        return [item async for item in engine.stream_generate(cfg, controls)]
+
+    events = asyncio.run(_run("logit_lens", True))
+    frames = [e for e in events if isinstance(e, ActivationFrame)]
+    assert len(frames) >= 2
+
+    # Prefill frame corresponds to the exact prompt_ids passed above
+    prefill = frames[0]
+    assert prefill.neurons_u8.shape == (6, 128)  # residual stream kept alive under logit_lens source
+    lens = prefill.meta["logit_lens"]
+    assert lens["target_id"] == int(ref_top_id[0].item())
+    assert lens["target_text"] == tok.decode([int(ref_top_id[0].item())])
+    assert 0 <= lens["crystallize_layer"] < 6
+    assert len(lens["topk_ids"]) == 6
+    assert len(lens["topk_tokens"]) == 6
+    assert len(lens["topk_probs"]) == 6
+    assert len(lens["target_probs"]) == 6
+    assert len(lens["target_ranks"]) == 6
+    assert len(lens["entropy"]) == 6
+    assert len(lens["kl_to_final"]) == 6
+
+    # Layer L-1 Logit Lens projection must match direct lm_head(norm(h_{L-1}))
+    assert lens["topk_ids"][-1] == ref_top_id.tolist()
+    assert abs(lens["topk_probs"][-1][0] - float(ref_top_prob[0].item())) < 1e-3
+    assert lens["target_ranks"][-1] == 1
+    assert lens["kl_to_final"][-1] == 0.0
+    assert all(0.0 <= h <= 1.0 for h in lens["entropy"])
+    assert all(k >= 0.0 for k in lens["kl_to_final"])
+
+    # When disabled, logit_lens must be omitted cleanly
+    events_off = asyncio.run(_run("mlp", False))
+    frames_off = [e for e in events_off if isinstance(e, ActivationFrame)]
+    assert all("logit_lens" not in f.meta for f in frames_off)
+
+    # Also verify Logit Lens works alongside MoE routing on Qwen3MoeForCausalLM
+    moe_model, moe_tok = build_tiny_qwen3_moe_model(n_layers=4, n_experts=8, top_k=2)
+    moe_engine = PyTorchInferenceEngine(
+        model_id="Qwen3-MoE-Tiny-Lens",
+        device="cpu",
+        dtype="fp32",
+        model=moe_model,
+        tokenizer=moe_tok,
+    )
+    assert moe_engine.info()["has_logit_lens"] is True
+
+    async def _run_moe():
+        cfg = GenerationConfig(prompt="MoE lens", max_new_tokens=2, source="experts", logit_lens=True)
+        controls = LiveControls(source="experts", logit_lens=True)
+        return [item async for item in moe_engine.stream_generate(cfg, controls)]
+
+    moe_frames = [e for e in asyncio.run(_run_moe()) if isinstance(e, ActivationFrame)]
+    assert len(moe_frames) >= 2
+    moe_lens = moe_frames[-1].meta["logit_lens"]
+    assert len(moe_lens["topk_tokens"]) == 4
+    assert moe_lens["target_ranks"][-1] == 1
+    assert moe_lens["kl_to_final"][-1] == 0.0
+    assert moe_frames[-1].router_u8 is not None

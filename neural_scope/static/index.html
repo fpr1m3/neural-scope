@@ -100,7 +100,7 @@
             </div>
 
             <div class="panel-tools">
-              <div class="seg-group" role="group" aria-label="View mode">
+              <div class="seg-group" role="group" aria-label="View mode" id="view-mode-group">
                 <button type="button" class="seg-btn active" data-view-mode="2d">2D Matrix</button>
                 <button type="button" class="seg-btn" data-view-mode="3d">3D Stack</button>
               </div>
@@ -109,6 +109,7 @@
                 <button type="button" class="seg-btn hidden" data-source="experts" id="btn-source-experts">MoE Experts</button>
                 <button type="button" class="seg-btn active" data-source="mlp" id="btn-source-mlp">MLP SwiGLU</button>
                 <button type="button" class="seg-btn" data-source="residual">Residual</button>
+                <button type="button" class="seg-btn" data-source="logit_lens" id="btn-source-lens" title="Project each layer's residual stream through norm + lm_head (L)">Logit Lens</button>
               </div>
 
               <!-- MoE-specific Display Mode & Pathways -->
@@ -122,6 +123,18 @@
                 <span>Pathways</span>
               </label>
 
+              <!-- Logit Lens Display Mode & Grid Metric -->
+              <div class="seg-group hidden" role="group" aria-label="Logit Lens display mode" id="lens-display-group">
+                <button type="button" class="seg-btn active" data-lens-display="cascade" title="Layer-by-layer Top-4 token crystallization cascade + depth curves">Layer Cascade</button>
+                <button type="button" class="seg-btn" data-lens-display="grid" title="Classic Token × Layer Logit Lens matrix across the session timeline">Token × Layer</button>
+              </div>
+
+              <select id="lens-metric-select" class="compact-select hidden" title="Grid color metric">
+                <option value="prob" selected>Prob + Lock</option>
+                <option value="entropy">Entropy H</option>
+                <option value="kl">KL → Final</option>
+              </select>
+
               <div class="seg-group" role="group" aria-label="Normalization mode" id="norm-group">
                 <button type="button" class="seg-btn active" data-norm="delta" title="Z-score delta from running per-neuron EMA (strips static outliers)">Delta Z</button>
                 <button type="button" class="seg-btn" data-norm="raw" title="Signed compressed raw magnitude (reveals massive activation columns)">Raw</button>
@@ -134,7 +147,7 @@
                 <option value="thermal">Thermal</option>
               </select>
 
-              <label class="mini-slider" title="Contrast / Gain">
+              <label class="mini-slider" id="gain-slider-wrap" title="Contrast / Gain">
                 <span>Gain</span>
                 <input id="gain-slider" type="range" min="0.5" max="3.0" step="0.05" value="1.35" />
               </label>
@@ -142,7 +155,7 @@
                 <span>Gate</span>
                 <input id="threshold-slider" type="range" min="0.0" max="0.6" step="0.02" value="0.06" />
               </label>
-              <label class="mini-slider" title="Oscilloscope phosphor trail">
+              <label class="mini-slider" id="trail-slider-wrap" title="Oscilloscope phosphor trail">
                 <span>Trail</span>
                 <input id="trail-slider" type="range" min="0.0" max="0.85" step="0.05" value="0.55" />
               </label>
@@ -152,10 +165,11 @@
           </div>
 
           <div class="neuron-stage">
-            <div class="layer-rail" id="layer-rail" title="Per-layer energy / router entropy — click any layer to solo & sync with Attention Arcs"></div>
+            <div class="layer-rail" id="layer-rail" title="Per-layer energy / router entropy / Logit Lens probability — click any layer to solo & sync"></div>
             <div class="webgl-wrap">
               <canvas id="neuron-canvas"></canvas>
               <canvas id="moe-canvas" class="hidden"></canvas>
+              <canvas id="lens-canvas" class="hidden"></canvas>
               <div class="canvas-hud-left" id="neuron-hud">
                 Scroll to zoom · Drag to pan · Click layer to solo
               </div>
@@ -229,13 +243,23 @@
           </div>
         </section>
 
-        <!-- Next-Token Probabilities -->
+        <!-- Next-Token Probabilities + Ambient Logit Lens Sparkline -->
         <section class="panel panel-logits">
           <div class="panel-header compact">
-            <h2 class="panel-title">NEXT-TOKEN LOGITS</h2>
-            <span class="panel-hint">Top 5</span>
+            <h2 class="panel-title" id="logits-panel-title">NEXT-TOKEN LOGITS</h2>
+            <div class="logits-header-right">
+              <button type="button" class="lens-pill hidden" id="logits-lens-pill" title="Toggle between soloed layer Logit Lens and Final layer logits">Final</button>
+              <span class="panel-hint" id="logits-hint">Top 5</span>
+            </div>
           </div>
           <div class="logits-list" id="logits-list"></div>
+          <div class="lens-sparkline-wrap hidden" id="lens-sparkline-wrap" title="Logit Lens target token probability across L0 → L_last — click to solo a layer or open Logit Lens">
+            <div class="lens-sparkline-head">
+              <span>LOGIT LENS · p(target)</span>
+              <span class="lens-sparkline-meta" id="lens-sparkline-meta">—</span>
+            </div>
+            <canvas id="lens-sparkline"></canvas>
+          </div>
         </section>
 
         <!-- Top Firing Neurons / MoE Telemetry Inspector -->
@@ -287,7 +311,8 @@
             <span class="roadmap-badge active">MLP + Residual</span>
             <span class="roadmap-badge active">MoE Routing</span>
             <span class="roadmap-badge active">Attention Arcs</span>
-            <span class="roadmap-badge next" title="Residual stream hooks are already wired for unembedding projection">Logit Lens · Next</span>
+            <span class="roadmap-badge active">Logit Lens</span>
+            <span class="roadmap-badge next" title="Plug-in Sparse Autoencoder (SAE) feature overlays">SAE · Next</span>
           </div>
         </section>
       </aside>

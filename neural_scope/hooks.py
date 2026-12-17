@@ -23,7 +23,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-ActivationSource = Literal["mlp", "residual", "experts"]
+ActivationSource = Literal["mlp", "residual", "experts", "logit_lens"]
 NormMode = Literal["delta", "raw"]
 
 
@@ -51,6 +51,61 @@ class CollectedActivations:
     norm_mode: NormMode
     router_u8: np.ndarray | None = None  # optional (n_layers, n_experts), uint8 [0..255]
     moe: dict[str, Any] | None = None
+    logit_lens: dict[str, Any] | None = None
+
+
+def find_final_norm(model: nn.Module) -> nn.Module | None:
+    """Locate the final normalization module applied before `lm_head`."""
+    candidates = [
+        ("model", "norm"),                       # Qwen3, Qwen3-MoE, GraniteMoE, Llama, Gemma, Mistral, OLMoE, DeepSeek, Phi
+        ("model", "decoder", "final_layer_norm"),  # OPT
+        ("transformer", "ln_f"),                 # GPT-2, Falcon, StarCoder
+        ("gpt_neox", "final_layer_norm"),        # Pythia / GPT-NeoX
+        ("transformer", "norm_f"),               # MPT / DBRX
+    ]
+    for path in candidates:
+        obj: Any = model
+        for attr in path:
+            obj = getattr(obj, attr, None)
+            if obj is None:
+                break
+        if isinstance(obj, nn.Module):
+            return obj
+    return None
+
+
+def find_lm_head(model: nn.Module) -> nn.Module | None:
+    """Locate the output unembedding head (`lm_head` / `get_output_embeddings()`)."""
+    get_out = getattr(model, "get_output_embeddings", None)
+    if callable(get_out):
+        head = get_out()
+        if isinstance(head, nn.Module):
+            return head
+    for attr in ("lm_head", "embed_out", "output_projection"):
+        head = getattr(model, attr, None)
+        if isinstance(head, nn.Module):
+            return head
+    return None
+
+
+def _align_for_module(x: torch.Tensor, module: nn.Module) -> torch.Tensor:
+    """Move tensor `x` to match `module`'s parameter device and floating-point dtype."""
+    target_device: torch.device | None = None
+    target_dtype: torch.dtype | None = None
+    for p in module.parameters(recurse=True):
+        target_device = p.device
+        if p.is_floating_point():
+            target_dtype = p.dtype
+        break
+    if target_dtype is None:
+        compute_dtype = getattr(module, "compute_dtype", None)
+        if isinstance(compute_dtype, torch.dtype) and compute_dtype.is_floating_point:
+            target_dtype = compute_dtype
+    if target_device is not None and x.device != target_device:
+        x = x.to(target_device)
+    if target_dtype is not None and x.dtype != target_dtype:
+        x = x.to(target_dtype)
+    return x
 
 
 def find_transformer_layers(model: nn.Module) -> nn.ModuleList:
@@ -271,6 +326,10 @@ class TransformerHookBank:
         self._prev_expert_mask: torch.Tensor | None = None
         self._expert_counts: torch.Tensor | None = None
         self._moe_steps: int = 0
+
+        self.final_norm: nn.Module | None = find_final_norm(model)
+        self.lm_head: nn.Module | None = find_lm_head(model)
+        self.has_logit_lens: bool = self.lm_head is not None
 
         self.hidden_dim = self._infer_hidden_dim()
         self.mlp_dim = self._infer_mlp_dim()
@@ -582,15 +641,139 @@ class TransformerHookBank:
         return router_u8, moe_meta
 
     @torch.no_grad()
+    def _collect_logit_lens_gpu(
+        self,
+        top_k: int = 5,
+        chunk_size: int = 16,
+    ) -> dict[str, Any] | None:
+        """Project each layer's captured residual stream through final norm + lm_head.
+
+        Processes layers in reverse chunks so the final layer's distribution is obtained
+        first without duplicating its projection, keeping peak VRAM low (~10 MB even at
+        152k vocab) and doing a single batched GPU->CPU transfer at the end.
+        """
+        if self.lm_head is None:
+            return None
+        if any(t is None for t in self._res_buf):
+            return None
+
+        res_stack = self._stack_to_device([t for t in self._res_buf if t is not None])  # [L, D]
+        n_layers = int(res_stack.shape[0])
+
+        cfg = getattr(self.model, "config", None)
+        logits_scaling = getattr(cfg, "logits_scaling", None)
+        softcap = getattr(cfg, "final_logit_softcapping", None)
+
+        chunks: list[tuple[int, int]] = [
+            (start, min(start + chunk_size, n_layers))
+            for start in range(0, n_layers, max(1, chunk_size))
+        ]
+        n_chunks = len(chunks)
+
+        topk_ids_chunks: list[torch.Tensor | None] = [None] * n_chunks
+        topk_probs_chunks: list[torch.Tensor | None] = [None] * n_chunks
+        entropy_chunks: list[torch.Tensor | None] = [None] * n_chunks
+        target_prob_chunks: list[torch.Tensor | None] = [None] * n_chunks
+        target_rank_chunks: list[torch.Tensor | None] = [None] * n_chunks
+        kl_chunks: list[torch.Tensor | None] = [None] * n_chunks
+
+        p_final: torch.Tensor | None = None
+        log_p_final: torch.Tensor | None = None
+        target_id_tensor: torch.Tensor | None = None
+        max_ent = 1.0
+
+        # Iterate from last chunk to first so layer L-1 defines p_final & target_id
+        for c_idx in range(n_chunks - 1, -1, -1):
+            start, end = chunks[c_idx]
+            h = res_stack[start:end]
+            if self.final_norm is not None:
+                h = _align_for_module(h, self.final_norm)
+                h = self.final_norm(h)
+            h = _align_for_module(h, self.lm_head)
+            logits = self.lm_head(h).float()  # [C, V]
+
+            if isinstance(logits_scaling, (int, float)) and logits_scaling not in (0, 1, 1.0):
+                logits = logits / float(logits_scaling)
+            if isinstance(softcap, (int, float)) and softcap > 0:
+                logits = torch.tanh(logits / float(softcap)) * float(softcap)
+
+            vocab_size = int(logits.shape[-1])
+            k = min(max(1, top_k), vocab_size)
+            log_probs = torch.log_softmax(logits, dim=-1)
+            probs = log_probs.exp()
+
+            tk_probs, tk_ids = torch.topk(probs, k=k, dim=-1)
+
+            if p_final is None:
+                p_final = probs[-1]
+                log_p_final = log_probs[-1]
+                target_id_tensor = tk_ids[-1, 0]
+                max_ent = math.log(max(2, vocab_size))
+
+            safe_log_p = log_probs.clamp_min(-100.0)
+            ent = -(probs * safe_log_p).sum(dim=-1) / max_ent
+            ent = ent.clamp(0.0, 1.0)
+
+            assert target_id_tensor is not None and p_final is not None and log_p_final is not None
+            t_prob = probs[:, target_id_tensor]
+            t_logit = logits[:, target_id_tensor].unsqueeze(-1)
+            t_rank = (logits > t_logit).sum(dim=-1) + 1
+
+            kl = (p_final * (log_p_final.clamp_min(-100.0) - safe_log_p)).sum(dim=-1).clamp_min(0.0)
+
+            topk_ids_chunks[c_idx] = tk_ids
+            topk_probs_chunks[c_idx] = tk_probs
+            entropy_chunks[c_idx] = ent
+            target_prob_chunks[c_idx] = t_prob
+            target_rank_chunks[c_idx] = t_rank
+            kl_chunks[c_idx] = kl
+
+        topk_ids_all = torch.cat([c for c in topk_ids_chunks if c is not None], dim=0)
+        topk_probs_all = torch.cat([c for c in topk_probs_chunks if c is not None], dim=0)
+        entropy_all = torch.cat([c for c in entropy_chunks if c is not None], dim=0)
+        target_prob_all = torch.cat([c for c in target_prob_chunks if c is not None], dim=0)
+        target_rank_all = torch.cat([c for c in target_rank_chunks if c is not None], dim=0)
+        kl_all = torch.cat([c for c in kl_chunks if c is not None], dim=0)
+
+        # Batched GPU -> CPU transfer
+        topk_ids_cpu = topk_ids_all.cpu().tolist()
+        topk_probs_cpu = topk_probs_all.cpu().tolist()
+        entropy_cpu = entropy_all.cpu().tolist()
+        target_prob_cpu = target_prob_all.cpu().tolist()
+        target_rank_cpu = target_rank_all.cpu().tolist()
+        kl_cpu = kl_all.cpu().tolist()
+
+        target_id = int(topk_ids_cpu[-1][0])
+        crystallize_layer = n_layers - 1
+        for li in range(n_layers - 1, -1, -1):
+            if int(topk_ids_cpu[li][0]) == target_id:
+                crystallize_layer = li
+            else:
+                break
+
+        return {
+            "target_id": target_id,
+            "crystallize_layer": crystallize_layer,
+            "topk_ids": [[int(tid) for tid in row] for row in topk_ids_cpu],
+            "topk_probs": [[round(float(p), 4) for p in row] for row in topk_probs_cpu],
+            "target_probs": [round(float(p), 4) for p in target_prob_cpu],
+            "target_ranks": [int(r) for r in target_rank_cpu],
+            "entropy": [round(float(h), 4) for h in entropy_cpu],
+            "kl_to_final": [round(float(k), 3) for k in kl_cpu],
+        }
+
+    @torch.no_grad()
     def collect(
         self,
         source: ActivationSource = "mlp",
         norm_mode: NormMode = "delta",
         top_k: int = 12,
+        logit_lens: bool = False,
+        lens_top_k: int = 5,
     ) -> CollectedActivations:
         """Stack captured GPU slices, normalize, quantize to uint8, and transfer once."""
-        # When viewing MoE experts in the UI, keep residual stream flowing cleanly in neurons_u8
-        effective_source = "residual" if source == "experts" else source
+        # When viewing MoE experts or Logit Lens in the UI, keep residual stream flowing cleanly in neurons_u8
+        effective_source = "residual" if source in ("experts", "logit_lens") else source
         buf = self._mlp_buf if effective_source == "mlp" else self._res_buf
         if any(t is None for t in buf):
             missing = [i for i, t in enumerate(buf) if t is None]
@@ -681,6 +864,10 @@ class TransformerHookBank:
         if self.is_moe:
             router_u8, moe_meta = self._collect_moe_gpu(raw.device)
 
+        logit_lens_meta: dict[str, Any] | None = None
+        if logit_lens and self.has_logit_lens:
+            logit_lens_meta = self._collect_logit_lens_gpu(top_k=lens_top_k)
+
         return CollectedActivations(
             neurons_u8=neurons_u8,
             layer_stats=layer_stats,
@@ -689,4 +876,5 @@ class TransformerHookBank:
             norm_mode=norm_mode,
             router_u8=router_u8,
             moe=moe_meta,
+            logit_lens=logit_lens_meta,
         )
