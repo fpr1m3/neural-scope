@@ -217,8 +217,13 @@ class PyTorchInferenceEngine:
                 f"[neural-scope] Loading model {model_id} on {self.device} "
                 f"({quant_tag}, eager attention)..."
             )
-            self.model = AutoModelForCausalLM.from_pretrained(model_id, **load_kwargs)
-            if not self.load_in_4bit:
+            if self.load_in_4bit:
+                from neural_scope.quant_moe import enable_bnb_4bit_fused_moe
+
+                with enable_bnb_4bit_fused_moe():
+                    self.model = AutoModelForCausalLM.from_pretrained(model_id, **load_kwargs)
+            else:
+                self.model = AutoModelForCausalLM.from_pretrained(model_id, **load_kwargs)
                 self.model = self.model.to(self.device)
 
         self.model.eval()
