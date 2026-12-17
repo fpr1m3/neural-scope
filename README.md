@@ -31,13 +31,7 @@ cd neural-scope
 uv sync
 ```
 
-For 4-bit quantization on CUDA (needed for `Qwen/Qwen3-30B-A3B` on a 24 GB RTX 4090):
-
-```bash
-uv sync --extra quant
-```
-
-*(On Linux/Windows with an RTX 4090, make sure PyTorch has CUDA enabled—e.g. `uv pip install torch --index-url https://download.pytorch.org/whl/cu126` if `torch.cuda.is_available()` is false.)*
+*(On Linux/Windows, `bitsandbytes>=0.46.1` for `--load-in-4bit` is installed automatically by `uv sync` and skipped on macOS. Make sure PyTorch has CUDA enabled on your RTX 4090—e.g. `uv pip install torch --index-url https://download.pytorch.org/whl/cu126` if `torch.cuda.is_available()` is false.)*
 
 ### 2. Run on Qwen3-30B-A3B MoE (RTX 4090, 4-bit NF4, ~17–18 GB VRAM)
 
