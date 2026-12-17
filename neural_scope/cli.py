@@ -1,0 +1,88 @@
+"""Command-line entrypoint for Neural Scope."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+import uvicorn
+
+from neural_scope.engine import DemoInferenceEngine, PyTorchInferenceEngine, build_tiny_qwen_model
+from neural_scope.server import create_app
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="neural-scope",
+        description="Real-time GPU-accelerated neuron activation & attention arc visualizer for local LLMs.",
+    )
+    p.add_argument(
+        "--model",
+        default="Qwen/Qwen3-4B-Instruct-2507",
+        help="Hugging Face model ID or local path (default: Qwen/Qwen3-4B-Instruct-2507)",
+    )
+    p.add_argument(
+        "--device",
+        default="auto",
+        choices=["auto", "cuda", "mps", "cpu"],
+        help="PyTorch compute device (default: auto -> CUDA > MPS > CPU)",
+    )
+    p.add_argument(
+        "--dtype",
+        default="auto",
+        choices=["auto", "bf16", "fp16", "fp32"],
+        help="Model weight precision (default: auto -> bf16 on CUDA/MPS, fp32 on CPU)",
+    )
+    p.add_argument(
+        "--load-in-4bit",
+        action="store_true",
+        help="Load model in 4-bit NF4 via bitsandbytes (CUDA only)",
+    )
+    p.add_argument(
+        "--demo",
+        action="store_true",
+        help="Run simulated Qwen3-4B (36L x 9,728N x 32H) stream with zero model download",
+    )
+    p.add_argument(
+        "--tiny-test",
+        action="store_true",
+        help="Run a tiny in-memory PyTorch Qwen3ForCausalLM for fast local verification",
+    )
+    p.add_argument("--host", default="127.0.0.1", help="Bind host (use 0.0.0.0 for LAN viewing)")
+    p.add_argument("--port", type=int, default=8765, help="HTTP/WebSocket port (default: 8765)")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+
+    if args.demo:
+        print("[neural-scope] Starting in DEMO mode (simulated Qwen3-4B: 36L x 9,728N x 32H)")
+        engine = DemoInferenceEngine()
+    elif args.tiny_test:
+        print("[neural-scope] Starting with in-memory tiny PyTorch Qwen3ForCausalLM")
+        model, tok = build_tiny_qwen_model()
+        engine = PyTorchInferenceEngine(
+            model_id="Qwen3-Tiny-InMemory",
+            device=args.device,
+            dtype="fp32",
+            model=model,
+            tokenizer=tok,
+        )
+    else:
+        engine = PyTorchInferenceEngine(
+            model_id=args.model,
+            device=args.device,
+            dtype=args.dtype,
+            load_in_4bit=args.load_in_4bit,
+        )
+
+    app = create_app(engine)
+    display_host = "localhost" if args.host in ("127.0.0.1", "0.0.0.0") else args.host
+    print(f"\n  Neural Scope UI -> http://{display_host}:{args.port}\n")
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

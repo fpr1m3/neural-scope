@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Neural Scope — Live LLM Activation & Attention Observatory</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%2338e8ff'/><stop offset='1' stop-color='%23ffbe3c'/></linearGradient></defs><rect width='32' height='32' rx='7' fill='url(%23g)'/></svg>" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Telemetry Bar -->
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true"></div>
+        <div class="brand-text">
+          <span class="brand-name">NEURAL SCOPE</span>
+          <span class="brand-sub" id="model-badge">Connecting...</span>
+        </div>
+      </div>
+
+      <div class="telemetry-strip">
+        <div class="metric">
+          <span class="metric-label">SPEED</span>
+          <span class="metric-val" id="stat-tps">—</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">LATENCY</span>
+          <span class="metric-val" id="stat-ms">—</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">NEURONS LIVE</span>
+          <span class="metric-val" id="stat-neurons">—</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">TOKEN</span>
+          <span class="metric-val" id="stat-step">0 / 0</span>
+        </div>
+        <div class="conn-pill" id="conn-pill">
+          <span class="conn-dot"></span>
+          <span id="conn-label">Connecting</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Prompt & Transport Controls -->
+    <section class="control-bar">
+      <form id="prompt-form" class="prompt-form">
+        <input
+          id="prompt-input"
+          type="text"
+          class="prompt-input"
+          value="Trace how attention heads and SwiGLU MLP neurons collaborate to predict the next token."
+          placeholder="Enter a prompt to watch the network fire in real time..."
+          autocomplete="off"
+        />
+        <div class="preset-group" title="Quick prompt presets">
+          <button type="button" class="btn-chip" data-preset="Trace how attention heads and SwiGLU MLP neurons collaborate to predict the next token.">Induction</button>
+          <button type="button" class="btn-chip" data-preset="Write a fast Python function to pack GPU activation tensors into a uint8 ring buffer.">Code</button>
+          <button type="button" class="btn-chip" data-preset="Describe a 36-layer neural network as a poetic metaphor of a glass orchestra.">Metaphor</button>
+        </div>
+        <button type="submit" id="btn-generate" class="btn btn-primary">Generate</button>
+        <button type="button" id="btn-stop" class="btn btn-danger" disabled>Stop</button>
+      </form>
+
+      <div class="transport-group">
+        <button type="button" id="btn-pause" class="btn btn-ghost" title="Pause / Resume (Space)" disabled>Pause</button>
+        <button type="button" id="btn-step" class="btn btn-ghost" title="Step 1 token" disabled>Step</button>
+        <label class="inline-select" title="Throttle generation speed so you can watch activations evolve">
+          <span>Cadence</span>
+          <select id="speed-select">
+            <option value="0">Max</option>
+            <option value="12" selected>12 t/s</option>
+            <option value="4">4 t/s</option>
+            <option value="1.5">1.5 t/s</option>
+          </select>
+        </label>
+        <div class="scrubber-wrap" title="Scrub backward or forward through captured token frames (← / →)">
+          <span class="scrubber-label">Timeline</span>
+          <input id="history-scrubber" type="range" min="0" max="0" value="0" disabled />
+          <button type="button" id="btn-live" class="btn-live-badge active">LIVE</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Split Observatory -->
+    <main class="observatory">
+      <!-- Left Primary Visualizations -->
+      <div class="viz-column">
+        <!-- Panel 1: WebGL2 Neuron Activation Observatory -->
+        <section class="panel panel-neurons">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2 class="panel-title">NEURON ACTIVATION MATRIX</h2>
+              <span class="panel-hint" id="neuron-dims-label">36L × 9,728N</span>
+            </div>
+
+            <div class="panel-tools">
+              <div class="seg-group" role="group" aria-label="View mode">
+                <button type="button" class="seg-btn active" data-view-mode="2d">2D Matrix</button>
+                <button type="button" class="seg-btn" data-view-mode="3d">3D Stack</button>
+              </div>
+
+              <div class="seg-group" role="group" aria-label="Activation source">
+                <button type="button" class="seg-btn active" data-source="mlp">MLP SwiGLU</button>
+                <button type="button" class="seg-btn" data-source="residual">Residual</button>
+              </div>
+
+              <div class="seg-group" role="group" aria-label="Normalization mode">
+                <button type="button" class="seg-btn active" data-norm="delta" title="Z-score delta from running per-neuron EMA (strips static outliers)">Delta Z</button>
+                <button type="button" class="seg-btn" data-norm="raw" title="Signed compressed raw magnitude (reveals massive activation columns)">Raw</button>
+              </div>
+
+              <select id="colormap-select" class="compact-select" title="Color scale">
+                <option value="cyber" selected>Cyan / Amber</option>
+                <option value="inferno">Inferno</option>
+                <option value="biolum">Biolum</option>
+                <option value="thermal">Thermal</option>
+              </select>
+
+              <label class="mini-slider" title="Contrast / Gain">
+                <span>Gain</span>
+                <input id="gain-slider" type="range" min="0.5" max="3.0" step="0.05" value="1.35" />
+              </label>
+              <label class="mini-slider" title="Noise floor gate (isolate top firing neurons)">
+                <span>Gate</span>
+                <input id="threshold-slider" type="range" min="0.0" max="0.6" step="0.02" value="0.06" />
+              </label>
+              <label class="mini-slider" title="Oscilloscope phosphor trail">
+                <span>Trail</span>
+                <input id="trail-slider" type="range" min="0.0" max="0.85" step="0.05" value="0.55" />
+              </label>
+
+              <button type="button" id="btn-reset-view" class="btn-mini" title="Reset zoom/orbit (R)">Reset</button>
+            </div>
+          </div>
+
+          <div class="neuron-stage">
+            <div class="layer-rail" id="layer-rail" title="Per-layer L2 energy — click any layer to solo & sync with Attention Arcs"></div>
+            <div class="webgl-wrap">
+              <canvas id="neuron-canvas"></canvas>
+              <div class="canvas-hud-left" id="neuron-hud">
+                Scroll to zoom · Drag to pan · Click layer to solo
+              </div>
+              <div class="canvas-hud-right">
+                <span class="legend-neg">−</span>
+                <span class="legend-bar" id="legend-bar"></span>
+                <span class="legend-pos">+</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Panel 2: Real-Time Attention Arcs -->
+        <section class="panel panel-attention">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2 class="panel-title">ATTENTION ARCS</h2>
+              <span class="panel-hint" id="attn-scope-label">All Layers · Mean Heads</span>
+            </div>
+
+            <div class="panel-tools">
+              <label class="inline-select">
+                <span>Layer</span>
+                <select id="attn-layer-select">
+                  <option value="-1">All (Mean)</option>
+                </select>
+              </label>
+
+              <label class="inline-select">
+                <span>Head</span>
+                <select id="attn-head-select">
+                  <option value="mean">Mean</option>
+                  <option value="max">Max</option>
+                </select>
+              </label>
+
+              <div class="head-strip-wrap" title="Per-head peak non-sink sharpness — click any bar to solo that head">
+                <span class="head-strip-label">Heads</span>
+                <div class="head-strip" id="head-strip"></div>
+              </div>
+
+              <label class="toggle-chip" title="Hide Token 0 (BOS) attention sink to reveal true semantic arcs">
+                <input id="hide-sink-toggle" type="checkbox" checked />
+                <span>Hide BOS Sink</span>
+              </label>
+
+              <label class="mini-slider" title="Minimum attention weight to draw an arc">
+                <span>Min W</span>
+                <input id="attn-min-slider" type="range" min="0.01" max="0.25" step="0.005" value="0.025" />
+              </label>
+            </div>
+          </div>
+
+          <div class="attention-stage">
+            <canvas id="arc-canvas"></canvas>
+            <div class="token-rail" id="token-rail"></div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Inspector Column -->
+      <aside class="inspector-column">
+        <!-- Generated Text Transcript -->
+        <section class="panel panel-transcript">
+          <div class="panel-header compact">
+            <h2 class="panel-title">LIVE OUTPUT</h2>
+            <span class="panel-hint">Click any token to inspect</span>
+          </div>
+          <div class="transcript-body" id="transcript-body">
+            <span class="placeholder-note">Press <strong>Generate</strong> to stream activations and attention arcs in real time.</span>
+          </div>
+        </section>
+
+        <!-- Next-Token Probabilities -->
+        <section class="panel panel-logits">
+          <div class="panel-header compact">
+            <h2 class="panel-title">NEXT-TOKEN LOGITS</h2>
+            <span class="panel-hint">Top 5</span>
+          </div>
+          <div class="logits-list" id="logits-list"></div>
+        </section>
+
+        <!-- Top Firing Neurons -->
+        <section class="panel panel-spikes">
+          <div class="panel-header compact">
+            <h2 class="panel-title">TOP FIRING NEURONS</h2>
+            <span class="panel-hint">Click to locate</span>
+          </div>
+          <div class="spikes-list" id="spikes-list"></div>
+        </section>
+
+        <!-- Extensibility Roadmap Footer -->
+        <section class="panel panel-roadmap">
+          <div class="roadmap-row">
+            <span class="roadmap-badge active">MLP + Residual</span>
+            <span class="roadmap-badge active">Attention Arcs</span>
+            <span class="roadmap-badge next" title="Residual stream hooks are already wired for unembedding projection">Logit Lens · Next</span>
+            <span class="roadmap-badge next" title="Plug-in encoder slot planned for Gemma Scope / Qwen SAEs">SAEs · Next</span>
+          </div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
