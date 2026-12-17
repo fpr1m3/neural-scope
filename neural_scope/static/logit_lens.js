@@ -11,7 +11,7 @@
  * - "grid": Classic nostalgebraist Token x Layer Logit Lens matrix across the session
  *   timeline, shaded by Match/Prob, Entropy, or KL divergence, with click-to-scrub & solo.
  *
- * Also exports `drawLensSparkline()` for the compact ambient sparkline in NEXT-TOKEN LOGITS.
+ * Also exports `drawLensSparkline()` for the compact ambient sparkline in NEXT-TOKEN PROBS.
  */
 
 function clamp(v, lo, hi) {
@@ -93,6 +93,7 @@ export class LogitLensRenderer {
     this.onHover = opts.onHover || null;
     this.onLayerClick = opts.onLayerClick || null;
     this.onCellClick = opts.onCellClick || null;
+    this.onViewportChange = opts.onViewportChange || null;
 
     this.displayMode = "cascade"; // "cascade" | "grid"
     this.colorMetric = "prob";    // "prob" | "entropy" | "kl"
@@ -119,6 +120,16 @@ export class LogitLensRenderer {
     this.resize();
   }
 
+  _emitViewportChange() {
+    if (this.onViewportChange) {
+      this.onViewportChange({
+        displayMode: this.displayMode,
+        zoomY: this.zoomY,
+        panY: this.panY,
+      });
+    }
+  }
+
   setState(frames, viewIndex) {
     this.frames = frames || [];
     this.viewIndex = viewIndex;
@@ -132,6 +143,7 @@ export class LogitLensRenderer {
     this.panY = 0.0;
     this.gridZoomX = 1.0;
     this.gridPanX = 1.0;
+    this._emitViewportChange();
     this.render();
   }
 
@@ -150,7 +162,7 @@ export class LogitLensRenderer {
 
   _getLayout(w, h) {
     const padTop = 24;
-    const padBottom = 50;
+    const padBottom = 58;
     const padLeft = 8;
     const padRight = 10;
     const plotW = Math.max(20, w - padLeft - padRight);
@@ -625,16 +637,38 @@ export class LogitLensRenderer {
         ctx.strokeRect(x0 + 0.75, padTop + 0.5, Math.max(2, cellW - 1.5), plotH - 1);
       }
 
-      // Bottom token label
+      // Bottom token labels: Line 1 = causal input token, Line 2 = predicted/sampled next token
+      const sampled = frame.meta.sampled_token || null;
+      const nextText = sampled ? sampled.text : fLens.target_text;
+      const sampledDiffers = sampled !== null && sampled.id !== fLens.target_id;
+      if (sampledDiffers) {
+        ctx.fillStyle = "#ffbe3c";
+        ctx.fillRect(x0 + 1, padTop + plotH - 2, Math.max(2, cellW - 2), 2);
+      }
       if (cellW >= 18 || isCurFrame) {
-        ctx.font = `${isCurFrame ? "700" : "400"} 9.5px ui-monospace, "JetBrains Mono", Menlo, monospace`;
+        ctx.font = `${isCurFrame ? "700" : "400"} 9px ui-monospace, "JetBrains Mono", Menlo, monospace`;
         ctx.textBaseline = "top";
-        ctx.fillStyle = isCurFrame ? "#38e8ff" : "rgba(156, 174, 204, 0.78)";
+        ctx.fillStyle = isCurFrame ? "#e6edf8" : "rgba(156, 174, 204, 0.72)";
         drawTruncatedText(
           ctx,
-          formatLensToken(fLens.target_text),
+          formatLensToken(frame.meta.token_text),
           x0 + cellW * 0.5,
-          padTop + plotH + 5,
+          padTop + plotH + 3,
+          Math.max(16, cellW - 2),
+          "center"
+        );
+        ctx.font = `${isCurFrame || sampledDiffers ? "700" : "500"} 9px ui-monospace, "JetBrains Mono", Menlo, monospace`;
+        ctx.fillStyle = sampledDiffers
+          ? "#ffbe3c"
+          : isCurFrame
+            ? "#38e8ff"
+            : "rgba(46, 230, 166, 0.85)";
+        const nextPrefix = cellW >= 30 ? "→" : "";
+        drawTruncatedText(
+          ctx,
+          nextPrefix + formatLensToken(nextText),
+          x0 + cellW * 0.5,
+          padTop + plotH + 14,
           Math.max(16, cellW - 2),
           "center"
         );
@@ -685,14 +719,19 @@ export class LogitLensRenderer {
       const frame = this.frames[frameIdx];
       const fLens = frame && frame.meta && frame.meta.logit_lens;
       if (!fLens) return null;
+      const sampled = frame.meta.sampled_token || null;
       return {
         mode: "grid",
         frameIdx,
+        step: frame.meta.step,
         layer,
         tokenText: frame.meta.token_text,
         top1Text: fLens.topk_tokens[layer][0],
         top1Prob: fLens.topk_probs[layer][0],
+        targetId: fLens.target_id,
         targetText: fLens.target_text,
+        sampledId: sampled ? sampled.id : null,
+        sampledText: sampled ? sampled.text : null,
         targetProb: fLens.target_probs[layer],
         targetRank: fLens.target_ranks[layer],
         entropy: fLens.entropy[layer],
@@ -705,12 +744,18 @@ export class LogitLensRenderer {
     const { startFrac, endFrac } = this._getVisibleLayerRange(L);
     const normY = startFrac + ((y - padTop) / plotH) * (endFrac - startFrac);
     const layer = clamp(Math.floor(normY * L), 0, L - 1);
+    const sampled = this.currentFrame.meta.sampled_token || null;
     return {
       mode: "cascade",
+      step: this.currentFrame.meta.step,
       layer,
+      tokenText: this.currentFrame.meta.token_text,
       top1Text: lens.topk_tokens[layer][0],
       top1Prob: lens.topk_probs[layer][0],
+      targetId: lens.target_id,
       targetText: lens.target_text,
+      sampledId: sampled ? sampled.id : null,
+      sampledText: sampled ? sampled.text : null,
       targetProb: lens.target_probs[layer],
       targetRank: lens.target_ranks[layer],
       entropy: lens.entropy[layer],
@@ -719,11 +764,17 @@ export class LogitLensRenderer {
     };
   }
 
+  _hasLoadedLensFrame() {
+    const lens = this.currentFrame && this.currentFrame.meta && this.currentFrame.meta.logit_lens;
+    return Boolean(lens && lens.topk_tokens && lens.topk_tokens.length);
+  }
+
   _bindEvents() {
     this.canvas.addEventListener(
       "wheel",
       (e) => {
         e.preventDefault();
+        if (!this._hasLoadedLensFrame()) return;
         const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
         if (this.displayMode === "grid") {
           this.gridZoomX = clamp(this.gridZoomX * factor, 0.5, 4.0);
@@ -736,6 +787,7 @@ export class LogitLensRenderer {
           this.zoomY = clamp(this.zoomY * factor, 1.0, 6.0);
           const newVis = 1.0 / this.zoomY;
           this.panY = clamp(anchor - relY * newVis, 0, Math.max(0, 1 - newVis));
+          this._emitViewportChange();
         }
         this.render();
       },
@@ -743,6 +795,7 @@ export class LogitLensRenderer {
     );
 
     this.canvas.addEventListener("mousedown", (e) => {
+      if (!this._hasLoadedLensFrame()) return;
       this._dragging = true;
       this._dragMoved = false;
       this._lastX = e.clientX;
@@ -755,6 +808,10 @@ export class LogitLensRenderer {
 
     window.addEventListener("mousemove", (e) => {
       if (!this._dragging) return;
+      if (!this._hasLoadedLensFrame()) {
+        this._dragging = false;
+        return;
+      }
       const dx = e.clientX - this._lastX;
       const dy = e.clientY - this._lastY;
       if (Math.abs(dx) + Math.abs(dy) > 3) this._dragMoved = true;
@@ -766,7 +823,9 @@ export class LogitLensRenderer {
         this.gridPanX = clamp(this.gridPanX - dx / Math.max(100, rect.width), 0, 1);
       } else if (this.zoomY > 1.01) {
         const vis = 1.0 / this.zoomY;
-        this.panY = clamp(this.panY - (dy / Math.max(60, rect.height)) * vis, 0, Math.max(0, 1 - vis));
+        const { plotH } = this._getLayout(rect.width, rect.height);
+        this.panY = clamp(this.panY - (dy / Math.max(20, plotH)) * vis, 0, Math.max(0, 1 - vis));
+        this._emitViewportChange();
       }
       this.render();
     });
@@ -803,7 +862,7 @@ export class LogitLensRenderer {
 }
 
 /**
- * Draw compact ambient Target Probability trajectory sparkline inside NEXT-TOKEN LOGITS.
+ * Draw compact ambient Target Probability trajectory sparkline inside NEXT-TOKEN PROBS.
  */
 export function drawLensSparkline(canvas, lens, selectedLayer = -1) {
   if (!canvas) return;

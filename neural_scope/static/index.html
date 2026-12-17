@@ -112,16 +112,11 @@
                 <button type="button" class="seg-btn" data-source="logit_lens" id="btn-source-lens" title="Project each layer's residual stream through norm + lm_head (L)">Logit Lens</button>
               </div>
 
-              <!-- MoE-specific Display Mode & Pathways -->
+              <!-- MoE-specific Display Mode -->
               <div class="seg-group hidden" role="group" aria-label="MoE display mode" id="moe-display-group">
                 <button type="button" class="seg-btn active" data-moe-display="current" title="Show Top-K active experts for the current token">Current Token</button>
                 <button type="button" class="seg-btn" data-moe-display="heatmap" title="Show cumulative expert specialization heatmap across the session">Session Heatmap</button>
               </div>
-
-              <label class="toggle-chip hidden" id="moe-pathways-wrap" title="Draw glowing L → L+1 expert routing circuit pathways">
-                <input id="moe-pathways-toggle" type="checkbox" checked />
-                <span>Pathways</span>
-              </label>
 
               <!-- Logit Lens Display Mode & Grid Metric -->
               <div class="seg-group hidden" role="group" aria-label="Logit Lens display mode" id="lens-display-group">
@@ -165,7 +160,11 @@
           </div>
 
           <div class="neuron-stage">
-            <div class="layer-rail" id="layer-rail" title="Per-layer energy / router entropy / Logit Lens probability — click any layer to solo & sync"></div>
+            <div class="layer-rail" id="layer-rail" title="Per-layer energy / router entropy / Logit Lens probability — click any layer to solo & sync">
+              <div class="layer-rail-viewport" id="layer-rail-viewport">
+                <div class="layer-rail-track" id="layer-rail-track"></div>
+              </div>
+            </div>
             <div class="webgl-wrap">
               <canvas id="neuron-canvas"></canvas>
               <canvas id="moe-canvas" class="hidden"></canvas>
@@ -206,14 +205,14 @@
                 </select>
               </label>
 
-              <div class="head-strip-wrap" title="Per-head peak non-sink sharpness — click any bar to solo that head">
+              <div class="head-strip-wrap" id="head-strip-wrap" title="Per-head peak non-sink sharpness (excluding Token 0) — click any bar to solo that head">
                 <span class="head-strip-label">Heads</span>
                 <div class="head-strip" id="head-strip"></div>
               </div>
 
-              <label class="toggle-chip" title="Hide Token 0 (BOS) attention sink to reveal true semantic arcs">
+              <label class="toggle-chip" id="hide-sink-wrap" title="Hide Token 0 (BOS/start) attention sink without renormalizing remaining weights">
                 <input id="hide-sink-toggle" type="checkbox" checked />
-                <span>Hide BOS Sink</span>
+                <span id="hide-sink-label">Hide BOS Sink</span>
               </label>
 
               <label class="mini-slider" title="Minimum attention weight to draw an arc">
@@ -246,9 +245,9 @@
         <!-- Next-Token Probabilities + Ambient Logit Lens Sparkline -->
         <section class="panel panel-logits">
           <div class="panel-header compact">
-            <h2 class="panel-title" id="logits-panel-title">NEXT-TOKEN LOGITS</h2>
+            <h2 class="panel-title" id="logits-panel-title">NEXT-TOKEN PROBS</h2>
             <div class="logits-header-right">
-              <button type="button" class="lens-pill hidden" id="logits-lens-pill" title="Toggle between soloed layer Logit Lens and Final layer logits">Final</button>
+              <button type="button" class="lens-pill hidden" id="logits-lens-pill" title="Toggle between soloed layer Logit Lens and Final layer probs">Final</button>
               <span class="panel-hint" id="logits-hint">Top 5</span>
             </div>
           </div>

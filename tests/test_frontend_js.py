@@ -1,0 +1,58 @@
+"""Frontend static asset & Node.js logic verification tests."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from neural_scope.engine import DemoMoEInferenceEngine
+from neural_scope.server import create_app
+
+
+TESTS_DIR = Path(__file__).resolve().parent
+
+
+def test_frontend_static_markup_and_css_alignment():
+    app = create_app(DemoMoEInferenceEngine())
+    client = TestClient(app)
+
+    html = client.get("/").text
+    assert 'id="layer-rail-viewport"' in html
+    assert 'id="layer-rail-track"' in html
+    assert 'id="hide-sink-wrap"' in html
+    assert 'id="hide-sink-label"' in html
+    assert 'id="head-strip-wrap"' in html
+    assert "NEXT-TOKEN PROBS" in html
+    assert "moe-pathways-toggle" not in html
+    assert "moe-pathways-wrap" not in html
+
+    css = client.get("/static/styles.css").text
+    assert ".layer-rail-viewport" in css
+    assert ".layer-rail-track" in css
+    assert ".layer-rail.lens-aligned" in css
+    assert "padding-bottom: 58px;" in css
+    assert ".layer-row-bar.dense-layer" in css
+    assert ".seg-btn.pending" in css
+    assert ".logit-tag.tag-sampled" in css
+
+
+def test_frontend_node_suite():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node executable not available on PATH")
+
+    test_file = TESTS_DIR / "test_frontend.mjs"
+    proc = subprocess.run(
+        [node, "--test", str(test_file)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, (
+        f"Frontend JS test suite failed (rc={proc.returncode}):\n"
+        f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    )

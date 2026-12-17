@@ -139,8 +139,16 @@ void main() {
   float ty = (layerIdx + 0.5) / u_nLayers;
 
   float cur = peakSample(u_tex, x0, x1, ty);
-  float prev = peakSample(u_prevTex, x0, x1, ty);
-  float val = abs(cur) >= abs(prev) * u_trail ? cur : prev * u_trail;
+  float val = cur;
+  if (u_trail > 0.0) {
+    float prev = peakSample(u_prevTex, x0, x1, ty);
+    float activeFloor = max(u_threshold, 0.02);
+    bool curVisiblyActive = abs(cur) > activeFloor;
+    bool oppositeSign = (cur * prev) < 0.0;
+    if (!(curVisiblyActive && oppositeSign) && abs(prev) * u_trail > abs(cur)) {
+      val = prev * u_trail;
+    }
+  }
 
   // Apply spike threshold & gain
   float mag = abs(val);
@@ -265,8 +273,16 @@ void main() {
 
   float tx = clamp((neuronIdx + 0.5) / u_nNeurons, 0.0, 1.0);
   float cur = (texture(u_tex, vec2(tx, ty)).r * 255.0 - 128.0) / 127.0;
-  float prev = (texture(u_prevTex, vec2(tx, ty)).r * 255.0 - 128.0) / 127.0;
-  float val = abs(cur) >= abs(prev) * u_trail ? cur : prev * u_trail;
+  float val = cur;
+  if (u_trail > 0.0) {
+    float prev = (texture(u_prevTex, vec2(tx, ty)).r * 255.0 - 128.0) / 127.0;
+    float activeFloor = max(u_threshold, 0.02);
+    bool curVisiblyActive = abs(cur) > activeFloor;
+    bool oppositeSign = (cur * prev) < 0.0;
+    if (!(curVisiblyActive && oppositeSign) && abs(prev) * u_trail > abs(cur)) {
+      val = prev * u_trail;
+    }
+  }
 
   float mag = abs(val);
   float gated = max(0.0, mag - u_threshold) / max(0.001, 1.0 - u_threshold);
@@ -348,6 +364,9 @@ export class NeuronWebGLRenderer {
     this._dragMoved = false;
     this._lastX = 0;
     this._lastY = 0;
+    this._hasCurFrame = false;
+    this._hasPrevFrame = false;
+    this._skipNextSwap = false;
 
     this.gl = canvas.getContext("webgl2", {
       antialias: true,
@@ -401,6 +420,8 @@ export class NeuronWebGLRenderer {
 
     if (this._allocatedDims[0] === w && this._allocatedDims[1] === h) return;
     this._allocatedDims = [w, h];
+    this._hasCurFrame = false;
+    this._hasPrevFrame = false;
     const neutral = new Uint8Array(w * h).fill(128);
     for (const tex of [this.texCur, this.texPrev]) {
       gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -436,12 +457,15 @@ export class NeuronWebGLRenderer {
     return out;
   }
 
-  updateFrame(u8, nLayers, nNeurons) {
+  updateFrame(u8, nLayers, nNeurons, { clearTrail = false } = {}) {
     this.nLayers = nLayers;
     this.nNeurons = nNeurons;
     this.latestData = u8;
 
     if (!this.gl) {
+      this._hasCurFrame = true;
+      this._hasPrevFrame = false;
+      this._skipNextSwap = false;
       this.render();
       return;
     }
@@ -450,10 +474,18 @@ export class NeuronWebGLRenderer {
     this._ensureTextureSize(nLayers, nNeurons);
     const upload = this._downsamplePeakIfNeeded(u8, nLayers, nNeurons);
 
-    // Swap current -> previous for smooth phosphor trail
-    const tmp = this.texPrev;
-    this.texPrev = this.texCur;
-    this.texCur = tmp;
+    const shouldSwap = this._hasCurFrame && !clearTrail && !this._skipNextSwap;
+    if (shouldSwap) {
+      // Swap current -> previous for smooth phosphor trail
+      const tmp = this.texPrev;
+      this.texPrev = this.texCur;
+      this.texCur = tmp;
+      this._hasPrevFrame = true;
+    } else {
+      this._hasPrevFrame = false;
+    }
+    this._skipNextSwap = false;
+    this._hasCurFrame = true;
 
     gl.bindTexture(gl.TEXTURE_2D, this.texCur);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -462,12 +494,27 @@ export class NeuronWebGLRenderer {
   }
 
   clearTrail() {
-    if (!this.gl || !this.latestData) return;
-    const gl = this.gl;
-    const upload = this._downsamplePeakIfNeeded(this.latestData, this.nLayers, this.nNeurons);
-    gl.bindTexture(gl.TEXTURE_2D, this.texPrev);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.texWidth, this.nLayers, gl.RED, gl.UNSIGNED_BYTE, upload);
+    this._hasPrevFrame = false;
+    this._skipNextSwap = true;
+    this.render();
+  }
+
+  reset() {
+    this.latestData = null;
+    this.highlightLayer = -1;
+    this.highlightNeuron = -1;
+    this._hasCurFrame = false;
+    this._hasPrevFrame = false;
+    this._skipNextSwap = false;
+    if (this.gl && this._allocatedDims && this._allocatedDims[0] > 0 && this._allocatedDims[1] > 0) {
+      const gl = this.gl;
+      const [w, h] = this._allocatedDims;
+      const neutral = new Uint8Array(w * h).fill(128);
+      gl.bindTexture(gl.TEXTURE_2D, this.texCur);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RED, gl.UNSIGNED_BYTE, neutral);
+    }
+    this.render();
   }
 
   focusNeuron(layer, neuron) {
@@ -525,6 +572,7 @@ export class NeuronWebGLRenderer {
     gl.bindTexture(gl.TEXTURE_2D, this.texPrev);
 
     const cmapId = COLORMAP_IDS[this.colormap] ?? 0;
+    const effectiveTrail = this._hasPrevFrame ? this.trail : 0.0;
 
     if (this.mode === "2d") {
       gl.disable(gl.DEPTH_TEST);
@@ -538,7 +586,7 @@ export class NeuronWebGLRenderer {
       gl.uniform1f(gl.getUniformLocation(this.prog2d, "u_panX"), this.panX);
       gl.uniform1f(gl.getUniformLocation(this.prog2d, "u_gain"), this.gain);
       gl.uniform1f(gl.getUniformLocation(this.prog2d, "u_threshold"), this.threshold);
-      gl.uniform1f(gl.getUniformLocation(this.prog2d, "u_trail"), this.trail);
+      gl.uniform1f(gl.getUniformLocation(this.prog2d, "u_trail"), effectiveTrail);
       gl.uniform1i(gl.getUniformLocation(this.prog2d, "u_colormap"), cmapId);
       gl.uniform1f(gl.getUniformLocation(this.prog2d, "u_selectedLayer"), this.selectedLayer);
       gl.uniform1f(gl.getUniformLocation(this.prog2d, "u_highlightLayer"), this.highlightLayer);
@@ -565,7 +613,7 @@ export class NeuronWebGLRenderer {
       );
       gl.uniform1f(gl.getUniformLocation(this.prog3d, "u_gain"), this.gain);
       gl.uniform1f(gl.getUniformLocation(this.prog3d, "u_threshold"), this.threshold);
-      gl.uniform1f(gl.getUniformLocation(this.prog3d, "u_trail"), this.trail);
+      gl.uniform1f(gl.getUniformLocation(this.prog3d, "u_trail"), effectiveTrail);
       gl.uniform1i(gl.getUniformLocation(this.prog3d, "u_colormap"), cmapId);
       gl.uniform1f(gl.getUniformLocation(this.prog3d, "u_selectedLayer"), this.selectedLayer);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.nLayers);

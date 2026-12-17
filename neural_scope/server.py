@@ -78,11 +78,19 @@ def create_app(engine: Any) -> FastAPI:
 
                 if cmd == "generate":
                     await _stop_active()
+                    raw_source = msg.get("source", "mlp")
+                    valid_source = (
+                        raw_source
+                        if raw_source in ("mlp", "residual", "experts", "logit_lens")
+                        else "mlp"
+                    )
+                    raw_norm = msg.get("norm_mode", "delta")
+                    valid_norm = raw_norm if raw_norm in ("delta", "raw") else "delta"
                     controls = LiveControls(
-                        source=msg.get("source", "mlp"),
-                        norm_mode=msg.get("norm_mode", "delta"),
+                        source=valid_source,
+                        norm_mode=valid_norm,
                         logit_lens=bool(msg.get("logit_lens", True)),
-                        max_tps=float(msg.get("max_tps", 0.0)),
+                        max_tps=max(0.0, float(msg.get("max_tps", 0.0))),
                     )
                     cfg = GenerationConfig(
                         prompt=str(msg.get("prompt", "Explain how transformer attention works.")),
@@ -90,6 +98,7 @@ def create_app(engine: Any) -> FastAPI:
                         temperature=float(msg.get("temperature", 0.7)),
                         top_p=float(msg.get("top_p", 0.9)),
                         top_k=int(msg.get("top_k", 40)),
+                        repetition_penalty=float(msg.get("repetition_penalty", 1.08)),
                         use_chat_template=bool(msg.get("use_chat_template", True)),
                         enable_thinking=bool(msg.get("enable_thinking", False)),
                         source=controls.source,

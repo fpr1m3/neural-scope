@@ -100,11 +100,19 @@ def _sample_next_token(
     top_p: float,
     top_k: int,
     repetition_penalty: float,
-) -> tuple[int, list[dict[str, Any]]]:
-    """Sample a token id and return (next_id, top5_candidates_with_probs)."""
+) -> tuple[int, list[dict[str, Any]], dict[str, Any]]:
+    """Sample a token id and return (next_id, raw_top5, sampled_info)."""
     import torch
 
-    scores = logits.float().clone()
+    raw_logits = logits.detach().float()
+    raw_probs = torch.softmax(raw_logits, dim=-1)
+    top5_p, top5_i = torch.topk(raw_probs, k=min(5, raw_logits.numel()))
+    top5 = [
+        {"id": int(idx), "prob": round(float(prob), 4)}
+        for idx, prob in zip(top5_i.cpu().tolist(), top5_p.cpu().tolist())
+    ]
+
+    scores = raw_logits.clone()
 
     # Apply light repetition penalty to previously seen tokens
     if repetition_penalty != 1.0 and generated_ids:
@@ -114,35 +122,38 @@ def _sample_next_token(
             seen_scores < 0, seen_scores * repetition_penalty, seen_scores / repetition_penalty
         )
 
-    # Top-5 raw distribution for telemetry display
-    raw_probs = torch.softmax(scores, dim=-1)
-    top5_p, top5_i = torch.topk(raw_probs, k=min(5, scores.numel()))
-    top5 = [
-        {"id": int(idx), "prob": round(float(prob), 4)}
-        for idx, prob in zip(top5_i.cpu().tolist(), top5_p.cpu().tolist())
-    ]
-
     if temperature <= 1e-4:
-        return int(torch.argmax(scores).item()), top5
+        next_id = int(torch.argmax(scores).item())
+        sample_prob = 1.0
+    else:
+        scores = scores / temperature
 
-    scores = scores / temperature
+        if top_k > 0 and top_k < scores.numel():
+            kth = torch.topk(scores, k=top_k).values[-1]
+            scores = torch.where(scores < kth, torch.full_like(scores, float("-inf")), scores)
 
-    if top_k > 0 and top_k < scores.numel():
-        kth = torch.topk(scores, k=top_k).values[-1]
-        scores = torch.where(scores < kth, torch.full_like(scores, float("-inf")), scores)
+        if 0.0 < top_p < 1.0:
+            sorted_logits, sorted_indices = torch.sort(scores, descending=True)
+            cumulative_probs = torch.cumsum(torch.softmax(sorted_logits, dim=-1), dim=-1)
+            remove_mask = cumulative_probs > top_p
+            remove_mask[0] = False
+            sorted_logits = torch.where(remove_mask, torch.full_like(sorted_logits, float("-inf")), sorted_logits)
+            scores = torch.full_like(scores, float("-inf"))
+            scores.scatter_(0, sorted_indices, sorted_logits)
 
-    if 0.0 < top_p < 1.0:
-        sorted_logits, sorted_indices = torch.sort(scores, descending=True)
-        cumulative_probs = torch.cumsum(torch.softmax(sorted_logits, dim=-1), dim=-1)
-        remove_mask = cumulative_probs > top_p
-        remove_mask[0] = False
-        sorted_logits = torch.where(remove_mask, torch.full_like(sorted_logits, float("-inf")), sorted_logits)
-        scores = torch.full_like(scores, float("-inf"))
-        scores.scatter_(0, sorted_indices, sorted_logits)
+        sample_probs = torch.softmax(scores, dim=-1)
+        next_id = int(torch.multinomial(sample_probs, num_samples=1).item())
+        sample_prob = float(sample_probs[next_id].item())
 
-    probs = torch.softmax(scores, dim=-1)
-    next_id = int(torch.multinomial(probs, num_samples=1).item())
-    return next_id, top5
+    raw_prob = float(raw_probs[next_id].item())
+    raw_rank = int((raw_logits > raw_logits[next_id]).sum().item()) + 1
+    sampled_info: dict[str, Any] = {
+        "id": next_id,
+        "prob": round(raw_prob, 4),
+        "sample_prob": round(sample_prob, 4),
+        "rank": raw_rank,
+    }
+    return next_id, top5, sampled_info
 
 
 def _pack_attentions(attentions: tuple[Any, ...], max_attn_tokens: int) -> tuple[np.ndarray, int]:
@@ -296,6 +307,7 @@ class PyTorchInferenceEngine:
             "has_shared_expert": self.has_shared_expert,
             "moe_layers": self.moe_layers,
             "has_logit_lens": self.has_logit_lens,
+            "has_final_norm": self.hooks.has_final_norm,
         }
 
     def _encode_prompt(self, cfg: GenerationConfig) -> list[int]:
@@ -349,17 +361,29 @@ class PyTorchInferenceEngine:
         prompt_tokens = [self._decode_token(tid) for tid in prompt_ids]
         all_token_ids = list(prompt_ids)
 
+        special_ids = set(getattr(self.tokenizer, "all_special_ids", None) or ())
+        bos_id = getattr(self.tokenizer, "bos_token_id", None)
+        if bos_id is not None:
+            special_ids.add(int(bos_id))
+        token0_is_special = bool(prompt_ids) and int(prompt_ids[0]) in special_ids
+        token0_is_bos = bool(prompt_ids) and bos_id is not None and int(prompt_ids[0]) == int(bos_id)
+
         yield {
             "type": "session_start",
             "prompt": cfg.prompt,
             "prompt_tokens": prompt_tokens,
             "prompt_len": len(prompt_ids),
+            "token0_is_special": token0_is_special,
+            "token0_is_bos": token0_is_bos,
             "model": self.info(),
         }
 
         def _prefill_step():
             t0 = time.perf_counter()
             self.hooks.clear_step()
+            req_source = controls.source
+            req_norm = "raw" if controls.norm_mode == "raw" else "delta"
+            req_lens = controls.logit_lens
             input_ids = torch.tensor([prompt_ids], dtype=torch.long, device=self._input_device)
             with torch.inference_mode():
                 outputs = self.model(
@@ -368,14 +392,16 @@ class PyTorchInferenceEngine:
                     output_attentions=True,
                     return_dict=True,
                 )
+                last_logits = outputs.logits[0, -1, :]
                 collected = self.hooks.collect(
-                    source=controls.source,
-                    norm_mode=controls.norm_mode,
-                    logit_lens=controls.logit_lens,
+                    source=req_source,
+                    norm_mode=req_norm,
+                    logit_lens=req_lens,
+                    final_logits=last_logits,
                 )
                 attn_u8, attn_offset = _pack_attentions(outputs.attentions, cfg.max_attn_tokens)
-                next_id, top5 = _sample_next_token(
-                    outputs.logits[0, -1, :],
+                next_id, top5, sampled_info = _sample_next_token(
+                    last_logits,
                     all_token_ids,
                     cfg.temperature,
                     cfg.top_p,
@@ -388,11 +414,14 @@ class PyTorchInferenceEngine:
             dt_ms = (time.perf_counter() - t0) * 1000.0
             for item in top5:
                 item["text"] = self._decode_token(item["id"])
+            sampled_info["text"] = self._decode_token(next_id)
             if collected.logit_lens is not None:
                 self._attach_logit_lens_tokens(collected.logit_lens)
-            return past_kv_out, collected, attn_u8, attn_offset, next_id, top5, dt_ms
+            return past_kv_out, collected, attn_u8, attn_offset, next_id, top5, sampled_info, dt_ms
 
-        past_kv, collected, attn_u8, attn_offset, next_id, top5, dt_ms = await asyncio.to_thread(_prefill_step)
+        past_kv, collected, attn_u8, attn_offset, next_id, top5, sampled_info, dt_ms = await asyncio.to_thread(
+            _prefill_step
+        )
 
         prefill_meta: dict[str, Any] = {
             "type": "frame",
@@ -406,10 +435,12 @@ class PyTorchInferenceEngine:
             "step_ms": round(dt_ms, 2),
             "tok_per_sec": round(1000.0 / max(dt_ms, 0.1), 1),
             "source": collected.source,
+            "neuron_source": collected.source,
             "norm_mode": collected.norm_mode,
             "layer_stats": collected.layer_stats,
             "top_neurons": collected.top_neurons,
             "top_logits": top5,
+            "sampled_token": sampled_info,
         }
         if collected.moe is not None:
             prefill_meta["moe"] = collected.moe
@@ -440,6 +471,9 @@ class PyTorchInferenceEngine:
         def _decode_step(cur_token_id: int, kv_cache: Any):
             t0 = time.perf_counter()
             self.hooks.clear_step()
+            req_source = controls.source
+            req_norm = "raw" if controls.norm_mode == "raw" else "delta"
+            req_lens = controls.logit_lens
             inp = torch.tensor([[cur_token_id]], dtype=torch.long, device=self._input_device)
             with torch.inference_mode():
                 fwd_kwargs = {
@@ -450,14 +484,16 @@ class PyTorchInferenceEngine:
                     "return_dict": True,
                 }
                 outputs = self.model(**fwd_kwargs)
+                last_logits = outputs.logits[0, -1, :]
                 collected_s = self.hooks.collect(
-                    source=controls.source,
-                    norm_mode=controls.norm_mode,
-                    logit_lens=controls.logit_lens,
+                    source=req_source,
+                    norm_mode=req_norm,
+                    logit_lens=req_lens,
+                    final_logits=last_logits,
                 )
                 attn_s, offset_s = _pack_attentions(outputs.attentions, cfg.max_attn_tokens)
-                nxt_id, top5_s = _sample_next_token(
-                    outputs.logits[0, -1, :],
+                nxt_id, top5_s, sampled_s = _sample_next_token(
+                    last_logits,
                     all_token_ids,
                     cfg.temperature,
                     cfg.top_p,
@@ -470,9 +506,10 @@ class PyTorchInferenceEngine:
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             for item in top5_s:
                 item["text"] = self._decode_token(item["id"])
+            sampled_s["text"] = self._decode_token(nxt_id)
             if collected_s.logit_lens is not None:
                 self._attach_logit_lens_tokens(collected_s.logit_lens)
-            return past_kv_s, collected_s, attn_s, offset_s, nxt_id, top5_s, elapsed_ms
+            return past_kv_s, collected_s, attn_s, offset_s, nxt_id, top5_s, sampled_s, elapsed_ms
 
         ema_tps = 0.0
         for step in range(1, cfg.max_new_tokens + 1):
@@ -494,7 +531,7 @@ class PyTorchInferenceEngine:
                 break
 
             t_wall = time.perf_counter()
-            past_kv, collected, attn_u8, attn_offset, next_id, top5, dt_ms = await asyncio.to_thread(
+            past_kv, collected, attn_u8, attn_offset, next_id, top5, sampled_info, dt_ms = await asyncio.to_thread(
                 _decode_step, cur_id, past_kv
             )
 
@@ -513,10 +550,12 @@ class PyTorchInferenceEngine:
                 "step_ms": round(dt_ms, 2),
                 "tok_per_sec": round(ema_tps, 1),
                 "source": collected.source,
+                "neuron_source": collected.source,
                 "norm_mode": collected.norm_mode,
                 "layer_stats": collected.layer_stats,
                 "top_neurons": collected.top_neurons,
                 "top_logits": top5,
+                "sampled_token": sampled_info,
             }
             if collected.moe is not None:
                 frame_meta["moe"] = collected.moe
@@ -735,6 +774,7 @@ class DemoInferenceEngine:
             "has_shared_expert": False,
             "moe_layers": [],
             "has_logit_lens": True,
+            "has_final_norm": True,
         }
 
     def _pick_script(self, prompt: str) -> list[str]:
@@ -932,6 +972,7 @@ class DemoInferenceEngine:
             "target_id": target_id,
             "target_text": target_text,
             "crystallize_layer": exact_c_layer,
+            "has_final_norm": True,
             "topk_ids": topk_ids,
             "topk_tokens": topk_tokens,
             "topk_probs": topk_probs,
@@ -1094,25 +1135,30 @@ class DemoInferenceEngine:
             "prompt": cfg.prompt,
             "prompt_tokens": prompt_tokens,
             "prompt_len": len(prompt_tokens),
+            "token0_is_special": True,
+            "token0_is_bos": False,
             "model": self.info(),
         }
 
         # Prefill frame
         t0 = time.perf_counter()
-        eff_src = "residual" if controls.source in ("experts", "logit_lens") else controls.source
-        u8, stats, top_n = self._synth_neurons(0, tokens[-1], eff_src, controls.norm_mode)
+        eff_src = "mlp" if controls.source == "mlp" else "residual"
+        norm_mode = "raw" if controls.norm_mode == "raw" else "delta"
+        want_lens = controls.logit_lens
+        u8, stats, top_n = self._synth_neurons(0, tokens[-1], eff_src, norm_mode)
         attn_u8 = self._synth_attention(tokens, 0)
         first_tok = script[0] if script else "."
+        first_id = 1001 if script else 151645
         prefill_top_logits = [
-            {"id": 100, "text": first_tok, "prob": 0.64},
-            {"id": 101, "text": " The", "prob": 0.16},
-            {"id": 102, "text": " In", "prob": 0.09},
-            {"id": 103, "text": " To", "prob": 0.06},
-            {"id": 104, "text": " Here", "prob": 0.05},
+            {"id": first_id, "text": first_tok, "prob": 0.64},
+            {"id": 50001, "text": " The", "prob": 0.16},
+            {"id": 50002, "text": " In", "prob": 0.09},
+            {"id": 50003, "text": " To", "prob": 0.06},
+            {"id": 50004, "text": " Here", "prob": 0.05},
         ]
         prefill_lens = (
             self._synth_logit_lens(0, tokens[-1], prefill_top_logits)
-            if controls.logit_lens
+            if want_lens
             else None
         )
         dt_ms = (time.perf_counter() - t0) * 1000.0
@@ -1127,11 +1173,19 @@ class DemoInferenceEngine:
             "attn_offset": 0,
             "step_ms": round(dt_ms, 2),
             "tok_per_sec": round(1000.0 / max(dt_ms, 0.5), 1),
-            "source": controls.source,
-            "norm_mode": controls.norm_mode,
+            "source": eff_src,
+            "neuron_source": eff_src,
+            "norm_mode": norm_mode,
             "layer_stats": stats,
             "top_neurons": top_n,
             "top_logits": prefill_top_logits,
+            "sampled_token": {
+                "id": first_id,
+                "text": first_tok,
+                "prob": prefill_top_logits[0]["prob"],
+                "sample_prob": prefill_top_logits[0]["prob"],
+                "rank": 1,
+            },
         }
         if prefill_lens is not None:
             prefill_meta["logit_lens"] = prefill_lens
@@ -1154,20 +1208,23 @@ class DemoInferenceEngine:
 
             t0 = time.perf_counter()
             tokens.append(tok)
-            eff_src = "residual" if controls.source in ("experts", "logit_lens") else controls.source
-            u8, stats, top_n = self._synth_neurons(step, tok, eff_src, controls.norm_mode)
+            eff_src = "mlp" if controls.source == "mlp" else "residual"
+            norm_mode = "raw" if controls.norm_mode == "raw" else "delta"
+            want_lens = controls.logit_lens
+            u8, stats, top_n = self._synth_neurons(step, tok, eff_src, norm_mode)
             attn_u8 = self._synth_attention(tokens, step)
             next_preview = script[step] if step < len(script) else "<|im_end|>"
+            next_id = (1000 + step + 1) if step < len(script) else 151645
             step_top_logits = [
-                {"id": 2000 + step, "text": next_preview, "prob": 0.58},
-                {"id": 2001, "text": " the", "prob": 0.14},
-                {"id": 2002, "text": " of", "prob": 0.11},
-                {"id": 2003, "text": ",", "prob": 0.09},
-                {"id": 2004, "text": " in", "prob": 0.08},
+                {"id": next_id, "text": next_preview, "prob": 0.58},
+                {"id": 50001, "text": " the", "prob": 0.14},
+                {"id": 50002, "text": " of", "prob": 0.11},
+                {"id": 50003, "text": ",", "prob": 0.09},
+                {"id": 50004, "text": " in", "prob": 0.08},
             ]
             step_lens = (
                 self._synth_logit_lens(step, tok, step_top_logits)
-                if controls.logit_lens
+                if want_lens
                 else None
             )
             compute_ms = (time.perf_counter() - t0) * 1000.0
@@ -1190,11 +1247,19 @@ class DemoInferenceEngine:
                 "attn_offset": 0,
                 "step_ms": round(compute_ms, 2),
                 "tok_per_sec": round(1000.0 / max(total_ms, 0.5), 1),
-                "source": controls.source,
-                "norm_mode": controls.norm_mode,
+                "source": eff_src,
+                "neuron_source": eff_src,
+                "norm_mode": norm_mode,
                 "layer_stats": stats,
                 "top_neurons": top_n,
                 "top_logits": step_top_logits,
+                "sampled_token": {
+                    "id": next_id,
+                    "text": next_preview,
+                    "prob": step_top_logits[0]["prob"],
+                    "sample_prob": step_top_logits[0]["prob"],
+                    "rank": 1,
+                },
             }
             if step_lens is not None:
                 step_meta["logit_lens"] = step_lens
@@ -1247,8 +1312,8 @@ _DEMO_MOE_SCRIPTS: list[tuple[str, list[tuple[str, str]]]] = [
             (",", "code"), (" keepdim", "code"), ("=", "code"), ("True", "code"), (")", "code"),
             (",", "code"), (" idx", "code"), ("\n", "code"),
             ("```", "code"), ("\n\n", "punct"),
-            ("Watch", "prose"), (" the", "syntax"), (" 3D", "prose"), (" circuit", "prose"),
-            (" highways", "prose"), (" jump", "prose"), (" cleanly", "prose"), (" between", "syntax"),
+            ("Watch", "prose"), (" the", "syntax"), (" active", "prose"), (" expert", "prose"),
+            (" clusters", "prose"), (" shift", "prose"), (" cleanly", "prose"), (" between", "syntax"),
             (" reasoning", "think"), (",", "punct"), (" math", "math"), (",", "punct"),
             (" Python", "code"), (" syntax", "code"), (",", "punct"), (" and", "syntax"),
             (" natural", "prose"), (" prose", "prose"), (".", "punct"),
@@ -1287,8 +1352,8 @@ _DEMO_MOE_SCRIPTS: list[tuple[str, list[tuple[str, str]]]] = [
             (" word", "prose"), (" chooses", "prose"), (" just", "syntax"), (" eight", "math"),
             (" specialist", "prose"), (" chambers", "prose"), (" out", "syntax"), (" of", "syntax"),
             (" one", "prose"), (" hundred", "prose"), (" twenty", "prose"), ("-eight", "math"),
-            (",", "punct"), (" threading", "prose"), (" a", "syntax"), (" shimmering", "prose"),
-            (" circuit", "prose"), (" pathway", "prose"), (" from", "syntax"), (" early", "prose"),
+            (",", "punct"), (" lighting", "prose"), (" a", "syntax"), (" shimmering", "prose"),
+            (" specialist", "prose"), (" ensemble", "prose"), (" from", "syntax"), (" early", "prose"),
             (" grammar", "prose"), (" vaults", "prose"), (" up", "syntax"), (" through", "syntax"),
             (" logic", "think"), (",", "punct"), (" code", "code"), (",", "punct"),
             (" and", "syntax"), (" metaphor", "prose"), (" galleries", "prose"), (".", "punct"),
@@ -1330,7 +1395,7 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
         self.n_kv_heads = n_kv_heads
         self.moe_layers = list(range(n_layers))
 
-        # Precompute structured per-regime expert affinity tables [L, E] with smooth L -> L+1 circuit paths
+        # Precompute structured per-regime expert affinity tables [L, E] across network depth
         rng = np.random.default_rng(3030)
         self._regime_affinities: dict[str, np.ndarray] = {}
         for regime, (lo_raw, hi_raw) in self.REGIME_BANDS.items():
@@ -1339,16 +1404,16 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
             hi = min(n_experts, hi)
             table = np.zeros((n_layers, n_experts), dtype=np.float32)
 
-            # Build 4 coherent circuit "highways" per regime that weave gently through layers L=0..L-1
-            n_highways = max(3, min(6, top_k))
-            for h_idx in range(n_highways):
+            # Build per-regime specialist clusters across layers L=0..L-1
+            n_clusters = max(3, min(6, top_k))
+            for c_idx in range(n_clusters):
                 cur_e = int(rng.integers(lo, hi))
                 for l in range(n_layers):
-                    table[l, cur_e] += 3.4 - 0.25 * h_idx
+                    table[l, cur_e] += 3.4 - 0.25 * c_idx
                     # Neighbor specialists inside the band
                     nbr = lo + ((cur_e - lo + 1) % max(1, hi - lo))
                     table[l, nbr] += 1.5
-                    # Gentle drift to create clear, traceable L -> L+1 diagonal/vertical circuit edges
+                    # Vary active expert indices per layer inside the regime's specialist band
                     step_delta = int(rng.choice([-2, -1, 0, 0, 1, 2]))
                     cur_e = lo + ((cur_e - lo + step_delta) % max(1, hi - lo))
 
@@ -1378,6 +1443,7 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
             "has_shared_expert": False,
             "moe_layers": self.moe_layers,
             "has_logit_lens": True,
+            "has_final_norm": True,
         }
 
     def _pick_moe_script(self, prompt: str) -> list[tuple[str, str]]:
@@ -1480,6 +1546,8 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
             "session_tokens": total_steps,
             "has_shared_expert": False,
             "moe_layers": self.moe_layers,
+            "scoring_func": "softmax",
+            "routed_scaling_factor": 1.0,
             "regime": regime,
         }
         return router_u8, moe_meta, cur_mask
@@ -1498,6 +1566,8 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
             "prompt": cfg.prompt,
             "prompt_tokens": prompt_tokens,
             "prompt_len": len(prompt_tokens),
+            "token0_is_special": True,
+            "token0_is_bos": False,
             "model": self.info(),
         }
 
@@ -1506,22 +1576,25 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
 
         # Prefill frame
         t0 = time.perf_counter()
-        eff_src = "residual" if controls.source in ("experts", "logit_lens") else controls.source
-        u8, stats, top_n = self._synth_neurons(0, tokens[-1], eff_src, controls.norm_mode)
+        eff_src = "mlp" if controls.source == "mlp" else "residual"
+        norm_mode = "raw" if controls.norm_mode == "raw" else "delta"
+        want_lens = controls.logit_lens
+        u8, stats, top_n = self._synth_neurons(0, tokens[-1], eff_src, norm_mode)
         attn_u8 = self._synth_attention(tokens, 0)
         router_u8, moe_meta, prev_mask = self._synth_moe_routing(0, tokens[-1], "syntax", prev_mask, counts)
         first_tok = script[0][0] if script else "."
         first_regime = script[0][1] if script else "prose"
+        first_id = 2001 if script else 151645
         prefill_top_logits = [
-            {"id": 151667, "text": first_tok, "prob": 0.71},
-            {"id": 101, "text": " Let", "prob": 0.12},
-            {"id": 102, "text": " In", "prob": 0.08},
-            {"id": 103, "text": " Here", "prob": 0.05},
-            {"id": 104, "text": " To", "prob": 0.04},
+            {"id": first_id, "text": first_tok, "prob": 0.71},
+            {"id": 50001, "text": " Let", "prob": 0.12},
+            {"id": 50002, "text": " In", "prob": 0.08},
+            {"id": 50003, "text": " Here", "prob": 0.05},
+            {"id": 50004, "text": " To", "prob": 0.04},
         ]
         prefill_lens = (
             self._synth_logit_lens(0, tokens[-1], prefill_top_logits, regime=first_regime)
-            if controls.logit_lens
+            if want_lens
             else None
         )
         dt_ms = (time.perf_counter() - t0) * 1000.0
@@ -1536,12 +1609,20 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
             "attn_offset": 0,
             "step_ms": round(dt_ms, 2),
             "tok_per_sec": round(1000.0 / max(dt_ms, 0.5), 1),
-            "source": controls.source,
-            "norm_mode": controls.norm_mode,
+            "source": eff_src,
+            "neuron_source": eff_src,
+            "norm_mode": norm_mode,
             "layer_stats": stats,
             "top_neurons": top_n,
             "moe": moe_meta,
             "top_logits": prefill_top_logits,
+            "sampled_token": {
+                "id": first_id,
+                "text": first_tok,
+                "prob": prefill_top_logits[0]["prob"],
+                "sample_prob": prefill_top_logits[0]["prob"],
+                "rank": 1,
+            },
         }
         if prefill_lens is not None:
             prefill_meta["logit_lens"] = prefill_lens
@@ -1566,22 +1647,25 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
 
             t0 = time.perf_counter()
             tokens.append(tok)
-            eff_src = "residual" if controls.source in ("experts", "logit_lens") else controls.source
-            u8, stats, top_n = self._synth_neurons(step, tok, eff_src, controls.norm_mode)
+            eff_src = "mlp" if controls.source == "mlp" else "residual"
+            norm_mode = "raw" if controls.norm_mode == "raw" else "delta"
+            want_lens = controls.logit_lens
+            u8, stats, top_n = self._synth_neurons(step, tok, eff_src, norm_mode)
             attn_u8 = self._synth_attention(tokens, step)
             router_u8, moe_meta, prev_mask = self._synth_moe_routing(step, tok, regime, prev_mask, counts)
             next_preview = script[step][0] if step < len(script) else "<|im_end|>"
             next_regime = script[step][1] if step < len(script) else regime
+            next_id = (2000 + step + 1) if step < len(script) else 151645
             step_top_logits = [
-                {"id": 3000 + step, "text": next_preview, "prob": 0.62},
-                {"id": 3001, "text": " the", "prob": 0.13},
-                {"id": 3002, "text": " of", "prob": 0.10},
-                {"id": 3003, "text": ",", "prob": 0.08},
-                {"id": 3004, "text": " in", "prob": 0.07},
+                {"id": next_id, "text": next_preview, "prob": 0.62},
+                {"id": 50001, "text": " the", "prob": 0.13},
+                {"id": 50002, "text": " of", "prob": 0.10},
+                {"id": 50003, "text": ",", "prob": 0.08},
+                {"id": 50004, "text": " in", "prob": 0.07},
             ]
             step_lens = (
                 self._synth_logit_lens(step, tok, step_top_logits, regime=next_regime)
-                if controls.logit_lens
+                if want_lens
                 else None
             )
             compute_ms = (time.perf_counter() - t0) * 1000.0
@@ -1604,12 +1688,20 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
                 "attn_offset": 0,
                 "step_ms": round(compute_ms, 2),
                 "tok_per_sec": round(1000.0 / max(total_ms, 0.5), 1),
-                "source": controls.source,
-                "norm_mode": controls.norm_mode,
+                "source": eff_src,
+                "neuron_source": eff_src,
+                "norm_mode": norm_mode,
                 "layer_stats": stats,
                 "top_neurons": top_n,
                 "moe": moe_meta,
                 "top_logits": step_top_logits,
+                "sampled_token": {
+                    "id": next_id,
+                    "text": next_preview,
+                    "prob": step_top_logits[0]["prob"],
+                    "sample_prob": step_top_logits[0]["prob"],
+                    "rank": 1,
+                },
             }
             if step_lens is not None:
                 step_meta["logit_lens"] = step_lens

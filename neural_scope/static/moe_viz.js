@@ -1,5 +1,5 @@
 /**
- * Real-Time Mixture-of-Experts (MoE) Routing Matrix & 3D Circuit Pathways Renderer.
+ * Real-Time Mixture-of-Experts (MoE) Routing Matrix & 3D Expert Stack Renderer.
  *
  * Features:
  * - 2D Expert Routing Matrix (e.g. 48L x 128E for Qwen3-30B-A3B, 24L x 32E for Granite):
@@ -7,12 +7,11 @@
  *     haze while Top-K active experts glow proportional to routing weight + optional phosphor trail.
  *   - Cumulative Session Heatmap mode: visualizes expert specialization frequency across all
  *     tokens up to the active timeline frame, with current Top-K outlined on top.
- *   - Optional 2D routing pathway threads connecting Top-K experts across L -> L+1.
  *   - Interactive wheel zoom, click-drag pan, hover telemetry, and click-to-pin expert (L, E).
- * - 3D Expert Circuit Pathways:
+ * - 3D MoE Expert Stack:
  *   - Drag-to-orbit perspective stack of translucent layer slabs with 2D expert grids
- *     (e.g. 16x8 for 128E, 8x4 for 32E) and luminous glowing edges connecting Top-K active
- *     experts from layer L -> L+1.
+ *     (e.g. 16x8 for 128E, 8x4 for 32E) showing active Top-K or session-heatmap expert nodes
+ *     along a subtle central residual-stream spine.
  */
 
 function lerp(a, b, t) {
@@ -82,17 +81,17 @@ export class MoERoutingRenderer {
     this.nLayers = 48;
     this.nExperts = 128;
     this.topK = 8;
+    this.moeLayers = [];
 
     this.mode = "2d"; // "2d" | "3d"
     this.displayMode = "current"; // "current" | "heatmap"
-    this.showPathways = true;
     this.colormap = "cyber";
     this.gain = 1.35;
     this.trail = 0.55;
 
     this.selectedLayer = -1;
     this.pinnedExpert = null; // { layer, expert } | null
-    this.hoverCell = null; // { layer, expert } | null
+    this.hoverCell = null; // { layer, expert, isDense? } | null
 
     // 2D camera state
     this.zoom = 1.0;
@@ -110,6 +109,7 @@ export class MoERoutingRenderer {
     this.cumulativeCounts = null; // Int32Array [L * E]
     this.cumulativeMax = 1;
     this.cumulativeTokens = 0;
+    this._skipNextTrail = false;
 
     this._dragging = false;
     this._dragMoved = false;
@@ -118,6 +118,16 @@ export class MoERoutingRenderer {
 
     this._bindEvents();
     this.resize();
+  }
+
+  _isMoELayer(layer, moeObj = null) {
+    const moe = moeObj || (this.currentFrame && this.currentFrame.meta ? this.currentFrame.meta.moe : null);
+    const list =
+      moe && Array.isArray(moe.moe_layers) && moe.moe_layers.length
+        ? moe.moe_layers
+        : this.moeLayers;
+    if (!list || list.length === 0) return true;
+    return list.includes(layer);
   }
 
   _ensureBuffers(L, E) {
@@ -129,33 +139,47 @@ export class MoERoutingRenderer {
     }
   }
 
-  setFrame(frame, cumulativeCounts = null, cumulativeTokens = 1) {
+  setFrame(frame, cumulativeCounts = null, cumulativeTokens = 1, { clearTrail = false } = {}) {
     if (!frame || !frame.meta || !frame.meta.moe) return;
     const moe = frame.meta.moe;
     const L = frame.meta.n_layers || moe.topk_indices.length;
     const E = moe.n_experts || frame.meta.n_experts || 1;
-    const K = moe.top_k || (moe.topk_indices[0] ? moe.topk_indices[0].length : 1);
+    const firstNonEmpty = (moe.topk_indices || []).find((r) => r && r.length);
+    const K = moe.top_k || (firstNonEmpty ? firstNonEmpty.length : 1);
 
     this.nLayers = L;
     this.nExperts = E;
     this.topK = K;
+    if (Array.isArray(moe.moe_layers)) {
+      this.moeLayers = moe.moe_layers;
+    }
     this.currentFrame = frame;
     this._ensureBuffers(L, E);
 
-    // Decay previous active weights into phosphor buffer
-    const trail = this.trail;
-    for (let i = 0; i < this.prevActiveMap.length; i++) {
-      const carry = Math.max(this.curActiveMap[i], this.prevActiveMap[i] * trail);
-      this.prevActiveMap[i] = carry * trail;
-      this.curActiveMap[i] = 0;
+    const moeLayerSet =
+      moe.moe_layers && moe.moe_layers.length ? new Set(moe.moe_layers) : null;
+
+    if (clearTrail || this._skipNextTrail) {
+      this.prevActiveMap.fill(0);
+      this.curActiveMap.fill(0);
+      this._skipNextTrail = false;
+    } else {
+      // Decay previous active weights into phosphor buffer
+      const trail = this.trail;
+      for (let i = 0; i < this.prevActiveMap.length; i++) {
+        const carry = Math.max(this.curActiveMap[i], this.prevActiveMap[i] * trail);
+        this.prevActiveMap[i] = carry * trail;
+        this.curActiveMap[i] = 0;
+      }
     }
 
     const topkIdx = moe.topk_indices || [];
     const topkW = moe.topk_weights || [];
     for (let l = 0; l < L; l++) {
+      if (moeLayerSet && !moeLayerSet.has(l)) continue;
       const idRow = topkIdx[l];
       const wRow = topkW[l];
-      if (!idRow || !wRow) continue;
+      if (!idRow || !wRow || !idRow.length) continue;
       const base = l * E;
       for (let k = 0; k < idRow.length; k++) {
         const e = idRow[k];
@@ -168,8 +192,13 @@ export class MoERoutingRenderer {
     if (cumulativeCounts && cumulativeCounts.length === L * E) {
       this.cumulativeCounts = cumulativeCounts;
       let mx = 1;
-      for (let i = 0; i < cumulativeCounts.length; i++) {
-        if (cumulativeCounts[i] > mx) mx = cumulativeCounts[i];
+      for (let l = 0; l < L; l++) {
+        if (moeLayerSet && !moeLayerSet.has(l)) continue;
+        const base = l * E;
+        for (let e = 0; e < E; e++) {
+          const v = cumulativeCounts[base + e];
+          if (v > mx) mx = v;
+        }
       }
       this.cumulativeMax = mx;
       this.cumulativeTokens = Math.max(1, cumulativeTokens);
@@ -182,6 +211,20 @@ export class MoERoutingRenderer {
     if (this.prevActiveMap) {
       this.prevActiveMap.fill(0);
     }
+    this._skipNextTrail = true;
+    this.render();
+  }
+
+  reset() {
+    this.currentFrame = null;
+    this.hoverCell = null;
+    this._skipNextTrail = false;
+    if (this.curActiveMap) this.curActiveMap.fill(0);
+    if (this.prevActiveMap) this.prevActiveMap.fill(0);
+    if (this.cumulativeCounts) this.cumulativeCounts.fill(0);
+    this.cumulativeMax = 1;
+    this.cumulativeTokens = 0;
+    this.render();
   }
 
   resetView() {
@@ -314,7 +357,6 @@ export class MoERoutingRenderer {
     ctx.fillRect(padLeft, padTop, plotW, plotH);
 
     // Compute per-layer max weight to normalize brightness cleanly across Top-K
-    const topkIdx = moe.topk_indices || [];
     const topkW = moe.topk_weights || [];
     const layerMaxW = new Float32Array(L);
     for (let l = 0; l < L; l++) {
@@ -346,6 +388,8 @@ export class MoERoutingRenderer {
         ctx.fillRect(padLeft, y + 0.5, plotW, Math.max(1, cellH - 1));
         continue;
       }
+
+      const trailCutoff = Math.max(1e-4, layerMaxW[l] * 0.05);
 
       for (let e = startE; e < endE; e++) {
         const x = padLeft + (e / E - this.panX) * plotW * this.zoom;
@@ -391,7 +435,7 @@ export class MoERoutingRenderer {
               ctx.fillStyle = rgbStr(rgb, 0.22);
               ctx.fillRect(x - 1, y - 1, drawW + 2, drawH + 2);
             }
-          } else if (trailW > 0.015) {
+          } else if (this.trail > 0 && trailW > trailCutoff) {
             // Phosphor decay trail from previous token
             const tr = clamp((trailW / layerMaxW[l]) * 0.65, 0.05, 0.55);
             const rgb = samplePalette(tr * 0.6, this.colormap);
@@ -411,61 +455,6 @@ export class MoERoutingRenderer {
       }
     }
 
-    // Optional 2D Expert Circuit Pathways (L -> L+1 glowing threads)
-    if (this.showPathways && !isHeatmap) {
-      ctx.save();
-      ctx.globalCompositeOperation = "lighter";
-      const maxEdges = Math.min(this.topK, 4);
-      for (let l = 0; l < L - 1; l++) {
-        const curIds = topkIdx[l];
-        const nextIds = topkIdx[l + 1];
-        const curWs = topkW[l];
-        const nextWs = topkW[l + 1];
-        if (!curIds || !nextIds || !curIds.length || !nextIds.length) continue;
-
-        const y1 = padTop + (l + 0.5) * cellH;
-        const y2 = padTop + (l + 1.5) * cellH;
-        const touchesSel =
-          this.selectedLayer < 0 || this.selectedLayer === l || this.selectedLayer === l + 1;
-        const layerAlphaScale = touchesSel ? 1.0 : 0.2;
-
-        for (let r = 0; r < Math.min(maxEdges, curIds.length, nextIds.length); r++) {
-          const e1 = curIds[r];
-          const e2 = nextIds[r];
-          const x1 = padLeft + ((e1 + 0.5) / E - this.panX) * plotW * this.zoom;
-          const x2 = padLeft + ((e2 + 0.5) / E - this.panX) * plotW * this.zoom;
-          if ((x1 < padLeft - 20 && x2 < padLeft - 20) || (x1 > padLeft + plotW + 20 && x2 > padLeft + plotW + 20)) {
-            continue;
-          }
-          const w1 = curWs[r] || 0.05;
-          const w2 = nextWs[r] || 0.05;
-          const strength = clamp(Math.sqrt(w1 * w2) * 3.4, 0.12, 1.0);
-          const isPinnedEdge =
-            this.pinnedExpert &&
-            ((this.pinnedExpert.layer === l && this.pinnedExpert.expert === e1) ||
-              (this.pinnedExpert.layer === l + 1 && this.pinnedExpert.expert === e2));
-
-          const depthT = l / Math.max(1, L - 1);
-          const rgb = isPinnedEdge
-            ? [255, 232, 110]
-            : depthT < 0.4
-              ? [56, 224, 255]
-              : depthT < 0.72
-                ? [168, 132, 255]
-                : [255, 192, 68];
-
-          const alpha = (isPinnedEdge ? 0.92 : (0.14 + 0.34 * strength) * (r === 0 ? 1.25 : 0.8)) * layerAlphaScale;
-          ctx.strokeStyle = rgbStr(rgb, Math.min(0.95, alpha));
-          ctx.lineWidth = isPinnedEdge ? 2.4 : r === 0 ? 1.45 : 0.9;
-          ctx.beginPath();
-          ctx.moveTo(x1, y1);
-          ctx.bezierCurveTo(x1, y1 + cellH * 0.45, x2, y2 - cellH * 0.45, x2, y2);
-          ctx.stroke();
-        }
-      }
-      ctx.restore();
-    }
-
     // Selected layer crisp border lines
     if (this.selectedLayer >= 0 && this.selectedLayer < L) {
       const sy = padTop + this.selectedLayer * cellH;
@@ -474,24 +463,25 @@ export class MoERoutingRenderer {
       ctx.strokeRect(padLeft + 0.5, sy + 0.5, plotW - 1, Math.max(2, cellH - 1));
     }
 
-    // Pinned expert reticle + subtle column guide
+    // Pinned expert beacon box around (pl, pe)
     if (this.pinnedExpert) {
       const { layer: pl, expert: pe } = this.pinnedExpert;
-      const px = padLeft + (pe / E - this.panX) * plotW * this.zoom;
-      const py = padTop + pl * cellH;
+      if (pl >= 0 && pl < L && pe >= 0 && pe < E && (moeLayerSet.size === 0 || moeLayerSet.has(pl))) {
+        const px = padLeft + (pe / E - this.panX) * plotW * this.zoom;
+        const py = padTop + pl * cellH;
 
-      // Vertical column guide
-      ctx.fillStyle = "rgba(255, 224, 96, 0.06)";
-      ctx.fillRect(px, padTop, Math.max(2, cellW), plotH);
-
-      // Crisp beacon box around (pl, pe)
-      ctx.strokeStyle = "#ffe66d";
-      ctx.lineWidth = 2.0;
-      ctx.strokeRect(px - 1.5, py - 1.5, Math.max(4, drawW + 3), Math.max(4, drawH + 3));
+        ctx.strokeStyle = "#ffe66d";
+        ctx.lineWidth = 2.0;
+        ctx.strokeRect(px - 1.5, py - 1.5, Math.max(4, drawW + 3), Math.max(4, drawH + 3));
+      }
     }
 
-    // Hover crosshair
-    if (this.hoverCell) {
+    // Hover crosshair (only on MoE layers with individual experts)
+    if (
+      this.hoverCell &&
+      !this.hoverCell.isDense &&
+      (moeLayerSet.size === 0 || moeLayerSet.has(this.hoverCell.layer))
+    ) {
       const { layer: hl, expert: he } = this.hoverCell;
       const hx = padLeft + (he / E - this.panX) * plotW * this.zoom;
       const hy = padTop + hl * cellH;
@@ -576,6 +566,17 @@ export class MoERoutingRenderer {
     const topkIdx = moe ? moe.topk_indices || [] : [];
     const topkW = moe ? moe.topk_weights || [] : [];
     const isHeatmap = this.displayMode === "heatmap";
+    const rawMoeList =
+      moe && Array.isArray(moe.moe_layers) && moe.moe_layers.length
+        ? moe.moe_layers
+        : this.moeLayers;
+    const moeLayerSet = rawMoeList && rawMoeList.length ? new Set(rawMoeList) : null;
+    const moeLayerList = moeLayerSet
+      ? Array.from(moeLayerSet).sort((a, b) => a - b)
+      : Array.from({ length: L }, (_, i) => i);
+    const moeRankMap = new Map(moeLayerList.map((li, idx) => [li, idx]));
+    const moeSlabStep = moeLayerList.length > 32 ? Math.ceil(moeLayerList.length / 24) : 1;
+    const denseSlabStep = L > 32 ? 4 : 2;
 
     // Order layers back-to-front by projected slab center depth
     const layerOrder = [];
@@ -586,11 +587,36 @@ export class MoERoutingRenderer {
     }
     layerOrder.sort((a, b) => b.z - a.z);
 
-    // 1. Draw translucent layer slabs (subtle glass planes)
-    const slabStep = L > 32 ? 2 : 1;
+    // Subtle central residual-stream spine connecting layer slabs (never expert-to-expert lines)
+    if (L > 1) {
+      const topSpine = this._project3D(0, layerY(0), 0, w, h);
+      const botSpine = this._project3D(0, layerY(L - 1), 0, w, h);
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = "rgba(110, 148, 206, 0.24)";
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.moveTo(topSpine.sx, topSpine.sy);
+      ctx.lineTo(botSpine.sx, botSpine.sy);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 1. Draw translucent layer slabs (distinguishing MoE slabs vs dense MLP slabs)
     for (const { l } of layerOrder) {
       const isSel = this.selectedLayer === l;
-      if (!isSel && l % slabStep !== 0 && l !== L - 1) continue;
+      const isPinnedLayer = this.pinnedExpert && this.pinnedExpert.layer === l;
+      const isMoE = !moeLayerSet || moeLayerSet.has(l);
+      let shouldDraw = isSel || isPinnedLayer || l === 0 || l === L - 1;
+      if (!shouldDraw) {
+        if (isMoE) {
+          const rank = moeRankMap.get(l) ?? l;
+          shouldDraw = rank % moeSlabStep === 0;
+        } else {
+          shouldDraw = l % denseSlabStep === 0;
+        }
+      }
+      if (!shouldDraw) continue;
 
       const y = layerY(l);
       const pop = isSel ? 0.14 : 0;
@@ -599,6 +625,7 @@ export class MoERoutingRenderer {
       const p2 = this._project3D(slabW, y, slabD + pop, w, h);
       const p3 = this._project3D(-slabW, y, slabD + pop, w, h);
 
+      ctx.save();
       ctx.beginPath();
       ctx.moveTo(p0.sx, p0.sy);
       ctx.lineTo(p1.sx, p1.sy);
@@ -607,24 +634,37 @@ export class MoERoutingRenderer {
       ctx.closePath();
 
       if (isSel) {
-        ctx.fillStyle = "rgba(56, 232, 255, 0.11)";
-        ctx.strokeStyle = "rgba(56, 232, 255, 0.85)";
+        ctx.fillStyle = isMoE ? "rgba(56, 232, 255, 0.11)" : "rgba(148, 163, 184, 0.12)";
+        ctx.strokeStyle = isMoE ? "rgba(56, 232, 255, 0.85)" : "rgba(148, 163, 184, 0.72)";
         ctx.lineWidth = 1.5;
+        if (!isMoE) ctx.setLineDash([4, 3]);
+      } else if (!isMoE) {
+        const dim = this.selectedLayer >= 0 ? 0.4 : 1.0;
+        ctx.fillStyle = `rgba(26, 34, 52, ${(0.06 * dim).toFixed(3)})`;
+        ctx.strokeStyle = `rgba(92, 108, 138, ${(0.22 * dim).toFixed(3)})`;
+        ctx.lineWidth = 0.6;
+        ctx.setLineDash([3, 3]);
       } else {
         const dim = this.selectedLayer >= 0 ? 0.45 : 1.0;
         ctx.fillStyle = `rgba(18, 28, 46, ${(0.09 * dim).toFixed(3)})`;
-        ctx.strokeStyle = `rgba(70, 96, 138, ${(0.24 * dim).toFixed(3)})`;
-        ctx.lineWidth = 0.7;
+        ctx.strokeStyle = `rgba(70, 96, 138, ${(0.26 * dim).toFixed(3)})`;
+        ctx.lineWidth = 0.75;
       }
       ctx.fill();
       ctx.stroke();
+      ctx.restore();
 
       // Layer label on left edge for first/last/selected/milestone layers
-      if (isSel || l === 0 || l === L - 1 || l % 8 === 0) {
+      if (isSel || isPinnedLayer || l === 0 || l === L - 1 || l % 8 === 0) {
         ctx.font = "600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
-        ctx.fillStyle = isSel ? "#38e8ff" : "rgba(138, 153, 181, 0.65)";
+        ctx.fillStyle = isSel
+          ? "#38e8ff"
+          : isMoE
+            ? "rgba(138, 153, 181, 0.65)"
+            : "rgba(110, 124, 150, 0.5)";
         ctx.textAlign = "right";
-        ctx.fillText(`L${String(l).padStart(2, "0")}`, p0.sx - 6, p0.sy + 3);
+        const suffix = !isMoE && moeLayerSet ? "·D" : "";
+        ctx.fillText(`L${String(l).padStart(2, "0")}${suffix}`, p0.sx - 6, p0.sy + 3);
       }
     }
 
@@ -632,79 +672,15 @@ export class MoERoutingRenderer {
       ctx.fillStyle = "rgba(138, 153, 181, 0.65)";
       ctx.font = "500 12px ui-monospace, SFMono-Regular, Menlo, monospace";
       ctx.textAlign = "center";
-      ctx.fillText("3D Expert Circuit Pathways — Press Generate to stream routing", w * 0.5, h * 0.5);
+      ctx.fillText("3D MoE Expert Stack — Press Generate to stream routing", w * 0.5, h * 0.5);
       ctx.restore();
       return;
     }
 
-    // 2. Draw glowing 3D circuit pathway edges connecting Layer L -> L+1
-    if (this.showPathways) {
-      ctx.save();
-      ctx.globalCompositeOperation = "lighter";
-      const maxEdges = Math.min(this.topK, 4);
-
-      for (let l = 0; l < L - 1; l++) {
-        const curIds = topkIdx[l];
-        const nextIds = topkIdx[l + 1];
-        const curWs = topkW[l];
-        const nextWs = topkW[l + 1];
-        if (!curIds || !nextIds || !curIds.length || !nextIds.length) continue;
-
-        const touchesSel =
-          this.selectedLayer < 0 || this.selectedLayer === l || this.selectedLayer === l + 1;
-        const selMul = touchesSel ? 1.0 : 0.22;
-        const depthT = l / Math.max(1, L - 1);
-
-        for (let r = 0; r < Math.min(maxEdges, curIds.length, nextIds.length); r++) {
-          const e1 = curIds[r];
-          const e2 = nextIds[r];
-          const [x1, y1, z1] = expertPos3D(l, e1);
-          const [x2, y2, z2] = expertPos3D(l + 1, e2);
-          const a = this._project3D(x1, y1, z1, w, h);
-          const b = this._project3D(x2, y2, z2, w, h);
-
-          const w1 = curWs[r] || 0.05;
-          const w2 = nextWs[r] || 0.05;
-          const strength = clamp(Math.sqrt(w1 * w2) * 3.6, 0.15, 1.0);
-          const isPinned =
-            this.pinnedExpert &&
-            ((this.pinnedExpert.layer === l && this.pinnedExpert.expert === e1) ||
-              (this.pinnedExpert.layer === l + 1 && this.pinnedExpert.expert === e2));
-
-          const rgb = isPinned
-            ? [255, 236, 118]
-            : depthT < 0.38
-              ? [56, 224, 255]
-              : depthT < 0.72
-                ? [168, 132, 255]
-                : [255, 192, 68];
-
-          const baseAlpha = (isPinned ? 0.95 : (0.18 + 0.48 * strength) * (r === 0 ? 1.35 : 0.72)) * selMul;
-
-          // Soft outer bloom on top-1/pinned pathways
-          if ((r === 0 || isPinned) && selMul > 0.5) {
-            ctx.strokeStyle = rgbStr(rgb, Math.min(0.45, baseAlpha * 0.42));
-            ctx.lineWidth = isPinned ? 5.0 : 3.2;
-            ctx.beginPath();
-            ctx.moveTo(a.sx, a.sy);
-            ctx.lineTo(b.sx, b.sy);
-            ctx.stroke();
-          }
-
-          ctx.strokeStyle = rgbStr(rgb, Math.min(0.96, baseAlpha));
-          ctx.lineWidth = isPinned ? 2.2 : r === 0 ? 1.55 : 0.95;
-          ctx.beginPath();
-          ctx.moveTo(a.sx, a.sy);
-          ctx.lineTo(b.sx, b.sy);
-          ctx.stroke();
-        }
-      }
-      ctx.restore();
-    }
-
-    // 3. Draw active expert nodes on each layer (back-to-front)
+    // 2. Draw active or cumulative-heatmap expert nodes on each MoE layer (back-to-front)
     ctx.save();
     for (const { l } of layerOrder) {
+      if (moeLayerSet && !moeLayerSet.has(l)) continue;
       const isSel = this.selectedLayer === l;
       const selDim = this.selectedLayer >= 0 && !isSel ? 0.35 : 1.0;
 
@@ -727,7 +703,7 @@ export class MoERoutingRenderer {
       } else {
         const idRow = topkIdx[l];
         const wRow = topkW[l];
-        if (!idRow || !wRow) continue;
+        if (!idRow || !wRow || !idRow.length) continue;
         const maxW = Math.max(0.001, wRow[0] || 0.1);
 
         for (let k = idRow.length - 1; k >= 0; k--) {
@@ -753,17 +729,39 @@ export class MoERoutingRenderer {
           ctx.beginPath();
           ctx.arc(p.sx, p.sy, rad, 0, Math.PI * 2);
           ctx.fill();
-
-          if (isPinned) {
-            ctx.strokeStyle = "#fff6b0";
-            ctx.lineWidth = 1.6;
-            ctx.beginPath();
-            ctx.arc(p.sx, p.sy, rad + 3, 0, Math.PI * 2);
-            ctx.stroke();
-          }
         }
       }
     }
+
+    // Always draw gold beacon ring for pinned expert (stays visible when dormant or in Session Heatmap mode)
+    if (this.pinnedExpert) {
+      const { layer: pl, expert: pe } = this.pinnedExpert;
+      if (pl >= 0 && pl < L && pe >= 0 && pe < E && (!moeLayerSet || moeLayerSet.has(pl))) {
+        const [px, py, pz] = expertPos3D(pl, pe);
+        const pp = this._project3D(px, py, pz, w, h);
+        const isActiveNow = this.curActiveMap && this.curActiveMap[pl * E + pe] > 0;
+        const ringRad = isActiveNow ? 8.0 : 6.5;
+
+        ctx.fillStyle = "rgba(255, 230, 109, 0.22)";
+        ctx.beginPath();
+        ctx.arc(pp.sx, pp.sy, ringRad + 3, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (!isActiveNow) {
+          ctx.fillStyle = "rgba(255, 230, 109, 0.75)";
+          ctx.beginPath();
+          ctx.arc(pp.sx, pp.sy, 2.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        ctx.strokeStyle = "#ffe66d";
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(pp.sx, pp.sy, ringRad, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
     ctx.restore();
     ctx.restore();
   }
@@ -845,13 +843,22 @@ export class MoERoutingRenderer {
     c.addEventListener("mousemove", (e) => {
       if (this.mode !== "2d") return;
       const hit = this._hitTest2D(e.clientX, e.clientY);
-      this.hoverCell = hit;
       if (!hit || !this.currentFrame || !this.currentFrame.meta.moe) {
+        this.hoverCell = null;
         if (this.onHover) this.onHover(null);
         return;
       }
       const { layer, expert } = hit;
       const moe = this.currentFrame.meta.moe;
+      if (!this._isMoELayer(layer, moe)) {
+        this.hoverCell = { layer, expert: -1, isDense: true };
+        if (this.onHover) {
+          this.onHover({ layer, expert: -1, isDense: true });
+        }
+        this.render();
+        return;
+      }
+      this.hoverCell = hit;
       const idRow = moe.topk_indices[layer] || [];
       const wRow = moe.topk_weights[layer] || [];
       const rank = idRow.indexOf(expert);
@@ -867,6 +874,7 @@ export class MoERoutingRenderer {
         this.onHover({
           layer,
           expert,
+          isDense: false,
           activeRank: rank,
           weight,
           rawProb,
@@ -890,6 +898,10 @@ export class MoERoutingRenderer {
       if (this._dragMoved || this.mode !== "2d") return;
       const hit = this._hitTest2D(e.clientX, e.clientY);
       if (!hit) return;
+      if (!this._isMoELayer(hit.layer)) {
+        if (this.onLayerClick) this.onLayerClick(hit.layer);
+        return;
+      }
       if (this.onExpertClick) {
         this.onExpertClick(hit.layer, hit.expert);
       } else if (this.onLayerClick) {

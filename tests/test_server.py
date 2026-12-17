@@ -46,6 +46,8 @@ def test_http_and_ws_demo_stream():
         start = json.loads(ws.receive_text())
         assert start["type"] == "session_start"
         assert start["prompt_len"] > 0
+        assert start["token0_is_special"] is True
+        assert start["token0_is_bos"] is False
 
         frames = []
         while True:
@@ -58,6 +60,16 @@ def test_http_and_ws_demo_stream():
                     break
 
         assert len(frames) == 6  # 1 prefill + 5 generated tokens
+        for idx, f in enumerate(frames):
+            assert f.meta["source"] == "mlp"
+            assert f.meta["neuron_source"] == "mlp"
+            assert "sampled_token" in f.meta
+            top_ids = [item["id"] for item in f.meta["top_logits"]]
+            assert len(set(top_ids)) == len(top_ids)  # No runner-up ID collisions
+            if idx + 1 < len(frames):
+                assert f.meta["sampled_token"]["id"] == frames[idx + 1].meta["token_id"]
+                assert f.meta["sampled_token"]["text"] == frames[idx + 1].meta["token_text"]
+
         assert frames[-1].neurons_u8.shape == (12, 256)
         assert frames[-1].attention_u8.shape[:2] == (12, 8)
         assert frames[-1].router_u8 is None
@@ -81,6 +93,7 @@ def test_http_and_ws_demo_moe_stream():
     info = r_info.json()
     assert info["is_moe"] is True
     assert info["has_logit_lens"] is True
+    assert info["has_final_norm"] is True
     assert info["n_layers"] == 48
     assert info["n_experts"] == 128
     assert info["moe_top_k"] == 8
@@ -107,6 +120,8 @@ def test_http_and_ws_demo_moe_stream():
 
         start = json.loads(ws.receive_text())
         assert start["type"] == "session_start"
+        assert start["token0_is_special"] is True
+        assert start["token0_is_bos"] is False
 
         frames = []
         while True:
@@ -119,10 +134,23 @@ def test_http_and_ws_demo_moe_stream():
                     break
 
         assert len(frames) == 7  # 1 prefill + 6 generated tokens
+        for idx, f in enumerate(frames):
+            # Requested source was "logit_lens", so actual captured neuron source must be "residual"
+            assert f.meta["source"] == "residual"
+            assert f.meta["neuron_source"] == "residual"
+            assert "sampled_token" in f.meta
+            top_ids = [item["id"] for item in f.meta["top_logits"]]
+            assert len(set(top_ids)) == len(top_ids)  # No runner-up ID collisions
+            if idx + 1 < len(frames):
+                assert f.meta["sampled_token"]["id"] == frames[idx + 1].meta["token_id"]
+                assert f.meta["sampled_token"]["text"] == frames[idx + 1].meta["token_text"]
+
         last = frames[-1]
         assert last.router_u8 is not None
         assert last.router_u8.shape == (48, 128)
         assert last.meta["moe"]["top_k"] == 8
+        assert last.meta["moe"]["scoring_func"] == "softmax"
+        assert last.meta["moe"]["routed_scaling_factor"] == 1.0
         assert len(last.meta["moe"]["topk_indices"]) == 48
         assert len(last.meta["moe"]["hot_experts"]) > 0
         lens = last.meta["logit_lens"]
@@ -131,3 +159,46 @@ def test_http_and_ws_demo_moe_stream():
         assert lens["target_ranks"][-1] == 1
         assert lens["kl_to_final"][-1] == 0.0
         assert 0 <= lens["crystallize_layer"] < 48
+
+
+def test_ws_generate_forwards_repetition_penalty_and_validates_controls():
+    """Verify server forwards repetition_penalty and validates source/norm_mode in generate."""
+    captured = []
+
+    class _SpyEngine:
+        def info(self):
+            return {"mode": "spy", "n_layers": 2, "is_moe": False, "has_logit_lens": False}
+
+        async def stream_generate(self, cfg, controls):
+            captured.append((cfg, controls))
+            yield {"type": "session_start", "prompt": cfg.prompt, "prompt_tokens": ["hi"], "prompt_len": 1}
+            yield {"type": "session_end", "total_tokens": 1}
+
+    app = create_app(_SpyEngine())
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws") as ws:
+        _ = json.loads(ws.receive_text())  # model_info
+        ws.send_text(
+            json.dumps(
+                {
+                    "type": "generate",
+                    "prompt": "test",
+                    "repetition_penalty": 1.25,
+                    "source": "invalid_source",
+                    "norm_mode": "invalid_norm",
+                }
+            )
+        )
+        start = json.loads(ws.receive_text())
+        assert start["type"] == "session_start"
+        end = json.loads(ws.receive_text())
+        assert end["type"] == "session_end"
+
+    assert len(captured) == 1
+    cfg, controls = captured[0]
+    assert cfg.repetition_penalty == 1.25
+    assert cfg.source == "mlp"
+    assert controls.source == "mlp"
+    assert cfg.norm_mode == "delta"
+    assert controls.norm_mode == "delta"

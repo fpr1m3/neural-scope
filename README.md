@@ -2,7 +2,7 @@
 
 **Real-time GPU-accelerated Mixture-of-Experts (MoE) routing, neuron activation, and attention arc observatory for local LLMs.**
 
-Watch live **MoE Expert Routing Matrices (`48L × 128E` Top-8)**, **3D Expert Circuit Pathways**, **SwiGLU MLP neurons**, and **multi-head attention arcs** fire in real time on **NVIDIA GPUs (RTX 4090 / CUDA)**, **Apple Silicon (M5 MacBook Pro / MPS)**, or **CPU**.
+Watch live **MoE Expert Routing Matrices (`48L × 128E` Top-8)**, **3D MoE Expert Stack**, **SwiGLU MLP neurons**, and **multi-head attention arcs** fire in real time on **NVIDIA GPUs (RTX 4090 / CUDA)**, **Apple Silicon (M5 MacBook Pro / MPS)**, or **CPU**.
 
 ---
 
@@ -11,11 +11,11 @@ Watch live **MoE Expert Routing Matrices (`48L × 128E` Top-8)**, **3D Expert Ci
 - **Automatic Dense & MoE Detection:** Auto-detects dense transformers (`Qwen3`, `Qwen2.5`, `Llama`, `Gemma`, `Mistral`, `Phi`, `GPT-2`) and Mixture-of-Experts transformers (`Qwen3-MoE`, `Qwen2-MoE`, `Granite-MoE`, `OLMoE`, `Mixtral`, `DeepSeek-MoE`—including hybrid dense+MoE stacks and shared experts) across both `transformers` 4.51+ and 5.x.
 - **Built-In 4-bit NF4 Quantization for Fused 3D MoEs (`transformers` v5+):** Includes a drop-in [`NF4Experts3D`](neural_scope/quant_moe.py) quantizer that packs fused 3D expert tensors (`gate_up_proj`, `down_proj`) per expert into bitsandbytes 4-bit NF4 and dequantizes *only* the active Top-K experts per token—enabling **`Qwen/Qwen3-30B-A3B`** (~16.2 GB VRAM) to run comfortably on a single 24 GB RTX 4090.
 - **Live Expert Routing Matrix & Cumulative Session Heatmap:** Visualize all `48L × 128E` (or `24L × 32E`) experts where dormant experts stay dark and Top-K active experts glow proportional to routing weight. Toggle between **Current Token Routing** and **Cumulative Session Heatmap** to watch expert specialization emerge across `<think>` reasoning, code, math, and prose.
-- **3D Expert Circuit Pathways:** Interactive drag-to-orbit 3D stack of layer slabs with glowing `L → L+1` edges tracing active Top-K expert pathways through the network.
+- **3D MoE Expert Stack:** Interactive drag-to-orbit 3D stack of layer slabs displaying each layer's 2D expert grid and active Top-K or session-heatmap expert nodes along the residual stream.
 - **MoE Telemetry Inspector & Clickable Expert Filtering:** Live per-layer router entropy, Jaccard expert turnover (`% changed vs. prev token`), hottest session experts, per-layer Top-K weight bars, and **click-to-pin any Expert `(L, E)`** to highlight every token in `LIVE OUTPUT` and the Attention Token Rail that routed through it.
 - **Full-Network WebGL2 Neuron Matrix (2D & 3D Stack):** Streams every layer's SwiGLU MLP / MoE MLP output or residual stream over a zero-copy binary WebSocket (`uint8` `R8` GPU texture) with GPU-side EMA **Delta Z-score** vs. **Raw** mode.
 - **Live Attention Arcs:** HiDPI Canvas2D Bézier arcs synced with layer selection, a clickable **per-head sharpness strip**, and a one-click **Hide BOS Sink** toggle.
-- **Live Logit Lens (Layer Cascade & Token × Layer Matrix):** Projects each layer's captured residual stream through the model's final `norm` + `lm_head` in chunked GPU passes to watch the next token crystallize layer-by-layer—with Top-4 candidates, target rank & probability curves, router-aligned entropy/KL depth charts, a classic nostalgebraist **Token × Layer** heatmap, and an always-on ambient sparkline in `NEXT-TOKEN LOGITS` that syncs when soloing any layer.
+- **Live Logit Lens (Layer Cascade & Token × Layer Matrix):** Projects each layer's captured residual stream through the model's final `norm` + `lm_head` in chunked GPU passes to watch the next token crystallize layer-by-layer—with Top-4 candidates, target rank & probability curves, router-aligned entropy/KL depth charts, a classic nostalgebraist **Token × Layer** heatmap, and an always-on ambient sparkline in `NEXT-TOKEN PROBS` that syncs when soloing any layer.
 - **Time-Travel Scrubber & Cadence Throttle:** Throttle streams to 1.5–12 tok/s, pause/step token-by-token, or scrub backward across 256 frames (updating current routing, cumulative session heatmaps, and Logit Lens trajectories to the exact scrubbed token).
 - **Zero Frontend Build Step:** Pure ES modules + WebGL2 + Canvas2D served straight from FastAPI.
 
@@ -126,7 +126,7 @@ uv run neural-scope --model Qwen/Qwen3-4B-Instruct-2507
 | `Space` | Pause / Resume generation |
 | `←` / `→` | Scrub backward / forward through token history |
 | `↑` / `↓` | Solo previous / next transformer layer (synced across MoE / Neurons & Attention) |
-| `3` | Toggle 2D Matrix ↔ 3D Expert Circuits / 3D Layer Stack |
+| `3` | Toggle 2D Matrix ↔ 3D MoE Expert Stack / 3D Layer Stack |
 | `L` | Toggle Live Logit Lens (Layer Cascade / Token × Layer Matrix) |
 | `R` | Reset zoom, pan, layer selection, and pinned expert |
 
@@ -168,7 +168,7 @@ uv run --extra dev pytest -v
 ### Roadmap
 - [x] Real-time Dense MLP & Residual WebGL2 Matrix (2D & 3D Stack)
 - [x] Live Attention Arcs with Head Sharpness Strip & BOS Sink Toggle
-- [x] Real-time MoE Routing Matrix, Session Heatmap, 3D Expert Circuit Pathways & Clickable Expert Inspection
+- [x] Real-time MoE Routing Matrix, Session Heatmap, 3D MoE Expert Stack & Clickable Expert Inspection
 - [x] 4-bit NF4 Quantization for Fused 3D MoE Models on `transformers` v5+
 - [x] **Live Logit Lens:** Project each layer's captured residual stream through `norm` + `lm_head` to watch the predicted token crystallize layer-by-layer (Layer Cascade + Token × Layer Matrix + ambient sparkline).
 - [ ] **Sparse Autoencoder (SAE) Features:** Plug-in SAE encoder to overlay human-interpretable concepts alongside raw neurons and routed experts.

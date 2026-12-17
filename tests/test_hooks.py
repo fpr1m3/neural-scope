@@ -174,19 +174,46 @@ def test_hybrid_dense_and_moe_qwen3_layers():
     assert info["moe_layers"] == [1, 3]
 
     async def _run():
-        cfg = GenerationConfig(prompt="Hybrid", max_new_tokens=2, source="experts")
+        cfg = GenerationConfig(prompt="Hybrid", max_new_tokens=3, source="experts")
         controls = LiveControls(source="experts")
         return [item async for item in engine.stream_generate(cfg, controls)]
 
     events = asyncio.run(_run())
     frames = [e for e in events if isinstance(e, ActivationFrame)]
     assert len(frames) >= 2
-    assert frames[-1].router_u8 is not None
-    assert frames[-1].router_u8.shape == (4, 8)
+    last = frames[-1]
+    assert last.router_u8 is not None
+    assert last.router_u8.shape == (4, 8)
     # Dense layers (0, 2) have zeroed router probs; MoE layers (1, 3) sum to ~255
-    sums = frames[-1].router_u8.astype(np.float32).sum(axis=-1)
+    sums = last.router_u8.astype(np.float32).sum(axis=-1)
     assert sums[0] == 0.0 and sums[2] == 0.0
     assert sums[1] > 230.0 and sums[3] > 230.0
+
+    moe = last.meta["moe"]
+    # Dense layers emit empty top-k rows and zero entropy/turnover
+    for dense_l in (0, 2):
+        assert moe["topk_indices"][dense_l] == []
+        assert moe["topk_weights"][dense_l] == []
+        assert moe["layer_entropy"][dense_l] == 0.0
+        assert moe["layer_turnover"][dense_l] == 0.0
+
+    # MoE layers emit sorted descending Top-K rows
+    for moe_l in (1, 3):
+        assert len(moe["topk_indices"][moe_l]) == 2
+        assert len(moe["topk_weights"][moe_l]) == 2
+        ws = moe["topk_weights"][moe_l]
+        assert ws == sorted(ws, reverse=True)
+        assert abs(sum(ws) - 1.0) < 0.02
+
+    # Mean entropy and turnover average strictly over MoE layers [1, 3]
+    expected_mean_ent = (moe["layer_entropy"][1] + moe["layer_entropy"][3]) / 2.0
+    expected_mean_turn = (moe["layer_turnover"][1] + moe["layer_turnover"][3]) / 2.0
+    assert abs(moe["mean_entropy"] - expected_mean_ent) < 1e-3
+    assert abs(moe["mean_turnover"] - expected_mean_turn) < 1e-3
+
+    # hot_experts strictly excludes dense layers
+    assert len(moe["hot_experts"]) > 0
+    assert all(item["layer"] in (1, 3) for item in moe["hot_experts"])
 
 
 def test_logit_lens_matches_final_lm_head_and_respects_toggle():
@@ -202,6 +229,7 @@ def test_logit_lens_matches_final_lm_head_and_respects_toggle():
         tokenizer=tok,
     )
     assert engine.info()["has_logit_lens"] is True
+    assert engine.info()["has_final_norm"] is True
 
     # Run a direct forward pass on the same prompt to get ground-truth final logits
     prompt = "Logit lens"
@@ -233,7 +261,10 @@ def test_logit_lens_matches_final_lm_head_and_respects_toggle():
     # Prefill frame corresponds to the exact prompt_ids passed above
     prefill = frames[0]
     assert prefill.neurons_u8.shape == (6, 128)  # residual stream kept alive under logit_lens source
+    assert prefill.meta["source"] == "residual"
+    assert prefill.meta["neuron_source"] == "residual"
     lens = prefill.meta["logit_lens"]
+    assert lens["has_final_norm"] is True
     assert lens["target_id"] == int(ref_top_id[0].item())
     assert lens["target_text"] == tok.decode([int(ref_top_id[0].item())])
     assert 0 <= lens["crystallize_layer"] < 6
@@ -257,6 +288,7 @@ def test_logit_lens_matches_final_lm_head_and_respects_toggle():
     events_off = asyncio.run(_run("mlp", False))
     frames_off = [e for e in events_off if isinstance(e, ActivationFrame)]
     assert all("logit_lens" not in f.meta for f in frames_off)
+    assert all(f.meta["source"] == "mlp" and f.meta["neuron_source"] == "mlp" for f in frames_off)
 
     # Also verify Logit Lens works alongside MoE routing on Qwen3MoeForCausalLM
     moe_model, moe_tok = build_tiny_qwen3_moe_model(n_layers=4, n_experts=8, top_k=2)
@@ -281,3 +313,406 @@ def test_logit_lens_matches_final_lm_head_and_respects_toggle():
     assert moe_lens["target_ranks"][-1] == 1
     assert moe_lens["kl_to_final"][-1] == 0.0
     assert moe_frames[-1].router_u8 is not None
+    assert moe_frames[-1].meta["source"] == "residual"
+    assert moe_frames[-1].meta["neuron_source"] == "residual"
+
+
+def test_token0_special_and_bos_detection():
+    """Verify session_start emits accurate token0_is_special / token0_is_bos flags."""
+    model, byte_tok = build_tiny_qwen_model()
+
+    # 1. _ByteTokenizer prepends bos_token_id=1 -> special=True, bos=True
+    eng_bos = PyTorchInferenceEngine(
+        model_id="bos-test", device="cpu", dtype="fp32", model=model, tokenizer=byte_tok
+    )
+
+    async def _get_start(eng):
+        cfg = GenerationConfig(prompt="Hello", max_new_tokens=1, temperature=0.0)
+        controls = LiveControls()
+        async for ev in eng.stream_generate(cfg, controls):
+            if isinstance(ev, dict) and ev.get("type") == "session_start":
+                return ev
+        raise AssertionError("session_start missing")
+
+    start_bos = asyncio.run(_get_start(eng_bos))
+    assert start_bos["token0_is_special"] is True
+    assert start_bos["token0_is_bos"] is True
+
+    # 2. Content-word tokenizer (no BOS, no special prefix) -> special=False, bos=False
+    class _NoBosTokenizer:
+        bos_token_id = None
+        eos_token_id = 2
+        all_special_ids = [2]
+        chat_template = None
+
+        def encode(self, text: str, add_special_tokens: bool = True) -> list[int]:
+            return [max(3, min(255, b)) for b in text.encode("utf-8")]
+
+        def decode(self, ids: list[int], skip_special_tokens: bool = False) -> str:
+            return "".join(chr(t) if 32 <= t < 127 else "?" for t in ids)
+
+    eng_nobos = PyTorchInferenceEngine(
+        model_id="nobos-test", device="cpu", dtype="fp32", model=model, tokenizer=_NoBosTokenizer()
+    )
+    start_nobos = asyncio.run(_get_start(eng_nobos))
+    assert start_nobos["token0_is_special"] is False
+    assert start_nobos["token0_is_bos"] is False
+
+    # 3. Instruct tokenizer with bos_token_id=None but <|im_start|> in all_special_ids -> special=True, bos=False
+    class _InstructSpecialTokenizer(_NoBosTokenizer):
+        bos_token_id = None
+        all_special_ids = [2, 250]
+
+        def encode(self, text: str, add_special_tokens: bool = True) -> list[int]:
+            return [250] + [max(3, min(249, b)) for b in text.encode("utf-8")]
+
+    eng_inst = PyTorchInferenceEngine(
+        model_id="instruct-test",
+        device="cpu",
+        dtype="fp32",
+        model=model,
+        tokenizer=_InstructSpecialTokenizer(),
+    )
+    start_inst = asyncio.run(_get_start(eng_inst))
+    assert start_inst["token0_is_special"] is True
+    assert start_inst["token0_is_bos"] is False
+
+
+def test_logit_alignment_and_sampled_token_under_sampling_and_rep_penalty():
+    """Verify top_logits aligns with final Logit Lens and sampled_token matches next frame token_id."""
+    import torch
+
+    torch.manual_seed(123)
+    model, tok = build_tiny_qwen_model()
+    engine = PyTorchInferenceEngine(
+        model_id="Qwen3-Align-Test",
+        device="cpu",
+        dtype="fp32",
+        model=model,
+        tokenizer=tok,
+    )
+
+    async def _run():
+        cfg = GenerationConfig(
+            prompt="Align logits and sampled token",
+            max_new_tokens=5,
+            temperature=0.7,
+            top_p=0.9,
+            top_k=40,
+            repetition_penalty=1.08,
+            source="mlp",
+            logit_lens=True,
+        )
+        controls = LiveControls(source="mlp", logit_lens=True)
+        return [item async for item in engine.stream_generate(cfg, controls)]
+
+    events = asyncio.run(_run())
+    frames = [e for e in events if isinstance(e, ActivationFrame)]
+    assert len(frames) >= 3
+
+    for idx, f in enumerate(frames):
+        top_logits = f.meta["top_logits"]
+        lens = f.meta["logit_lens"]
+        sampled = f.meta["sampled_token"]
+
+        # Raw top_logits must exactly match final-layer Logit Lens regardless of temperature / repetition_penalty
+        assert [item["id"] for item in top_logits] == lens["topk_ids"][-1]
+        assert [item["prob"] for item in top_logits] == lens["topk_probs"][-1]
+        assert top_logits[0]["id"] == lens["target_id"]
+        assert top_logits[0]["prob"] == lens["target_probs"][-1]
+        assert lens["target_ranks"][-1] == 1
+
+        # sampled_token metadata must be complete and link causally to the next frame's input token_id
+        assert isinstance(sampled["id"], int)
+        assert isinstance(sampled["text"], str)
+        assert 0.0 <= sampled["prob"] <= 1.0
+        assert 0.0 <= sampled["sample_prob"] <= 1.0
+        assert sampled["rank"] >= 1
+        if idx + 1 < len(frames):
+            assert sampled["id"] == frames[idx + 1].meta["token_id"]
+            assert sampled["text"] == frames[idx + 1].meta["token_text"]
+
+    # Also test chunk boundary where end - start == 1 (chunk_size=5 with 6 layers -> chunks (0,5), (5,6))
+    prompt_ids = tok.encode("Boundary", add_special_tokens=True)
+    engine.hooks.clear_step()
+    with torch.inference_mode():
+        out = model(input_ids=torch.tensor([prompt_ids], dtype=torch.long), return_dict=True)
+        fl = out.logits[0, -1, :]
+        lens_boundary = engine.hooks._collect_logit_lens_gpu(top_k=5, chunk_size=5, final_logits=fl)
+    engine.hooks.clear_step()
+    assert lens_boundary is not None
+    ref_p = torch.softmax(fl.float(), dim=-1)
+    ref_tp, ref_ti = torch.topk(ref_p, k=5)
+    assert lens_boundary["topk_ids"][-1] == ref_ti.tolist()
+    assert lens_boundary["topk_probs"][-1] == [round(float(x), 4) for x in ref_tp.tolist()]
+    assert lens_boundary["target_ranks"][-1] == 1
+    assert lens_boundary["kl_to_final"][-1] == 0.0
+
+
+def test_phi_final_layernorm_and_missing_final_norm_warning(caplog):
+    """Verify find_final_norm detects Phi-style model.final_layernorm and warns when absent."""
+    import logging
+    from types import SimpleNamespace
+    import torch
+    import torch.nn as nn
+
+    from neural_scope.hooks import TransformerHookBank, find_final_norm
+
+    class _SimpleLayer(nn.Module):
+        def __init__(self, d: int):
+            super().__init__()
+            self.mlp = nn.Module()
+            self.mlp.down_proj = nn.Linear(d, d, bias=False)
+
+        def forward(self, x):
+            return x + self.mlp.down_proj(x)
+
+    class _PhiStyleModel(nn.Module):
+        def __init__(self, include_norm: bool = True):
+            super().__init__()
+            self.config = SimpleNamespace(hidden_size=16, intermediate_size=16)
+            self.model = nn.Module()
+            self.model.layers = nn.ModuleList([_SimpleLayer(16), _SimpleLayer(16)])
+            if include_norm:
+                self.model.final_layernorm = nn.LayerNorm(16)
+            self.lm_head = nn.Linear(16, 32, bias=False)
+
+        def forward(self, x):
+            h = x
+            for layer in self.model.layers:
+                h = layer(h)
+            if hasattr(self.model, "final_layernorm"):
+                h = self.model.final_layernorm(h)
+            return self.lm_head(h)
+
+    torch.manual_seed(7)
+    phi_model = _PhiStyleModel(include_norm=True)
+    assert find_final_norm(phi_model) is phi_model.model.final_layernorm
+
+    hooks = TransformerHookBank(phi_model)
+    assert hooks.has_final_norm is True
+    x = torch.randn(1, 3, 16)
+    with torch.inference_mode():
+        logits = phi_model(x)
+        # Verify Logit Lens projection matches lm_head(final_layernorm(h)) WITHOUT passing final_logits
+        collected = hooks.collect(source="residual", norm_mode="delta", logit_lens=True)
+    lens = collected.logit_lens
+    assert lens is not None
+    assert lens["has_final_norm"] is True
+    ref_probs = torch.softmax(logits[0, -1, :].float(), dim=-1)
+    ref_tp, ref_ti = torch.topk(ref_probs, k=5)
+    assert lens["topk_ids"][-1] == ref_ti.tolist()
+    assert abs(lens["topk_probs"][-1][0] - float(ref_tp[0].item())) < 1e-3
+    hooks.remove()
+
+    # Missing final norm logs a warning and reports has_final_norm=False
+    no_norm_model = _PhiStyleModel(include_norm=False)
+    assert find_final_norm(no_norm_model) is None
+    with caplog.at_level(logging.WARNING, logger="neural_scope.hooks"):
+        hooks_missing = TransformerHookBank(no_norm_model)
+    assert hooks_missing.has_final_norm is False
+    assert any("Final normalization module not found" in rec.message for rec in caplog.records)
+    hooks_missing.remove()
+
+
+def test_moe_router_variants_sigmoid_grouped_and_unflagged_renorm():
+    """Verify sigmoid+bias+grouped+scaled routers, Mixtral/GraniteMoE renorm fallback, and explicit False."""
+    from types import SimpleNamespace
+    import torch
+    import torch.nn as nn
+
+    from neural_scope.hooks import TransformerHookBank
+
+    # 1. DeepSeek-V3 style sigmoid + e_score_correction_bias + n_group/topk_group + routed_scaling_factor
+    class _SigmoidRouter(nn.Module):
+        def __init__(self, d: int, n_exp: int):
+            super().__init__()
+            self.weight = nn.Parameter(torch.zeros(n_exp, d))
+            self.scoring_func = "sigmoid"
+            self.e_score_correction_bias = nn.Parameter(torch.zeros(n_exp))
+
+        def forward(self, x):
+            return x @ self.weight.T  # raw logits [T, E]
+
+    class _SigmoidMoELayer(nn.Module):
+        def __init__(self, d: int, n_exp: int):
+            super().__init__()
+            self.mlp = nn.Module()
+            self.mlp.gate = _SigmoidRouter(d, n_exp)
+            self.mlp.experts = nn.ModuleList()
+
+            def _mlp_fwd(x):
+                _ = self.mlp.gate(x.reshape(-1, x.shape[-1]))
+                return x
+
+            self.mlp.forward = _mlp_fwd
+
+        def forward(self, x):
+            return self.mlp(x)
+
+    class _DeepSeekV3Stub(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = SimpleNamespace(
+                model_type="deepseek_v3",
+                hidden_size=8,
+                num_experts=8,
+                num_experts_per_tok=2,
+                norm_topk_prob=True,
+                scoring_func="sigmoid",
+                routed_scaling_factor=2.5,
+                n_group=4,
+                topk_group=2,
+            )
+            self.model = nn.Module()
+            self.model.layers = nn.ModuleList([_SigmoidMoELayer(8, 8), _SigmoidMoELayer(8, 8)])
+            self.model.norm = nn.LayerNorm(8)
+            self.lm_head = nn.Linear(8, 16, bias=False)
+
+        def forward(self, x):
+            h = x
+            for layer in self.model.layers:
+                h = layer(h)
+            return self.lm_head(self.model.norm(h))
+
+    ds_model = _DeepSeekV3Stub()
+    # Set deterministic logits via input x=[1,0,...] and column 0 of router.weight
+    # Groups (size 2): G0=(0,1), G1=(2,3), G2=(4,5), G3=(6,7)
+    # Raw logits: G0=[-2,-2], G1=[2,2], G2=[1,1], G3=[-1, 3]
+    # Add large bias on G0=(0,1) so G0 wins group selection along with G1,
+    # even though expert 7 in G3 has high raw logit (G3 group score is lower than G0+bias & G1).
+    with torch.no_grad():
+        for layer in ds_model.model.layers:
+            layer.mlp.gate.weight.zero_()
+            layer.mlp.gate.weight[:, 0] = torch.tensor([-2.0, -2.0, 2.0, 2.0, 0.5, 0.5, -3.0, 1.5])
+            layer.mlp.gate.e_score_correction_bias.copy_(
+                torch.tensor([5.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+            )
+
+    ds_hooks = TransformerHookBank(ds_model)
+    assert ds_hooks.scoring_func == "sigmoid"
+    assert ds_hooks.routed_scaling_factor == 2.5
+    assert ds_hooks.n_group == 4 and ds_hooks.topk_group == 2
+
+    x = torch.zeros(1, 2, 8)
+    x[0, -1, 0] = 1.0
+    with torch.inference_mode():
+        ds_model(x)
+        collected = ds_hooks.collect(source="experts", norm_mode="delta", logit_lens=False)
+
+    assert collected.router_u8 is not None
+    # Normalized sigmoid probs should sum close to ~255 (valid distribution, no saturation)
+    row_sums = collected.router_u8.astype(np.float32).sum(axis=-1)
+    assert np.all(row_sums > 245.0) and np.all(row_sums < 265.0)
+
+    moe = collected.moe
+    assert moe is not None
+    assert moe["scoring_func"] == "sigmoid"
+    assert moe["routed_scaling_factor"] == 2.5
+    assert all(0.0 <= h <= 1.0 for h in moe["layer_entropy"])
+
+    # Because bias pushed G0=(0,1) to top-1 & top-2 in scores_for_choice, experts 0 and 1 are selected!
+    assert set(moe["topk_indices"][0]) == {0, 1}
+    # Weights must be gathered from UNBIASED sigmoid([-2, -2]) -> equal -> renormalized [0.5, 0.5] * 2.5 = [1.25, 1.25]
+    assert abs(moe["topk_weights"][0][0] - 1.25) < 1e-3
+    assert abs(moe["topk_weights"][0][1] - 1.25) < 1e-3
+    assert abs(sum(moe["topk_weights"][0]) - 2.5) < 1e-2
+    ds_hooks.remove()
+
+    # 2. Mixtral / GraniteMoE unflagged norm_topk_prob fallback + GraniteMoE 1D tuple safety
+    class _GraniteRouterStub(nn.Module):
+        def __init__(self, d: int, n_exp: int, k: int):
+            super().__init__()
+            self.weight = nn.Parameter(torch.randn(n_exp, d))
+            self.k = k
+
+        def forward(self, x):
+            logits = x @ self.weight.T  # [T, E] (2D float)
+            t = logits.shape[0]
+            # Simulate GraniteMoeTopKGating returning 1D sort indices (len T*k == k on decode!) + 2D router logits
+            sort_idx_1d = torch.arange(t * self.k, dtype=torch.long)
+            batch_idx_1d = torch.zeros(t * self.k, dtype=torch.long)
+            gates_1d = torch.full((t * self.k,), 0.99, dtype=torch.float32)
+            return sort_idx_1d, batch_idx_1d, gates_1d, logits
+
+    class _MixtralOrGraniteLayer(nn.Module):
+        def __init__(self, d: int, n_exp: int, k: int, use_granite_tuple: bool = False):
+            super().__init__()
+            self.block_sparse_moe = nn.Module()
+            if use_granite_tuple:
+                self.block_sparse_moe.router = _GraniteRouterStub(d, n_exp, k)
+            else:
+                self.block_sparse_moe.gate = nn.Linear(d, n_exp, bias=False)
+            self.block_sparse_moe.experts = nn.ModuleList()
+
+            def _fwd(x):
+                flat = x.reshape(-1, x.shape[-1])
+                if use_granite_tuple:
+                    self.block_sparse_moe.router(flat)
+                else:
+                    self.block_sparse_moe.gate(flat)
+                return x
+
+            self.block_sparse_moe.forward = _fwd
+
+        def forward(self, x):
+            return self.block_sparse_moe(x)
+
+    class _ArchStub(nn.Module):
+        def __init__(self, model_type: str, norm_flag=..., use_granite_tuple: bool = False):
+            super().__init__()
+            cfg_dict = dict(
+                model_type=model_type,
+                hidden_size=8,
+                num_local_experts=8,
+                num_experts_per_tok=2,
+            )
+            if norm_flag is not ...:
+                cfg_dict["norm_topk_prob"] = norm_flag
+            self.config = SimpleNamespace(**cfg_dict)
+            self.model = nn.Module()
+            self.model.layers = nn.ModuleList(
+                [_MixtralOrGraniteLayer(8, 8, 2, use_granite_tuple=use_granite_tuple)]
+            )
+            self.model.norm = nn.LayerNorm(8)
+            self.lm_head = nn.Linear(8, 16, bias=False)
+
+        def forward(self, x):
+            return self.lm_head(self.model.norm(self.model.layers[0](x)))
+
+    # Mixtral without norm_topk_prob attribute defaults to True -> Top-2 sum to 1.0
+    mixtral = _ArchStub("mixtral")
+    mx_hooks = TransformerHookBank(mixtral)
+    assert mx_hooks.norm_topk_prob is True
+    with torch.inference_mode():
+        mixtral(torch.randn(1, 1, 8))
+        mx_col = mx_hooks.collect(source="experts")
+    assert abs(sum(mx_col.moe["topk_weights"][0]) - 1.0) < 1e-2
+    mx_hooks.remove()
+
+    # GraniteMoE single-token decode (T=1) must ignore 1D sort_idx_1d/gates_1d and renormalize Top-2 from logits
+    granite = _ArchStub("granitemoe", use_granite_tuple=True)
+    gr_hooks = TransformerHookBank(granite)
+    assert gr_hooks.norm_topk_prob is True
+    with torch.inference_mode():
+        granite(torch.randn(1, 1, 8))
+        gr_col = gr_hooks.collect(source="experts")
+    # If 1D gates_1d ([0.99, 0.99]) had been captured, sum would be 1.98; proper fallback sums to 1.0
+    assert abs(sum(gr_col.moe["topk_weights"][0]) - 1.0) < 1e-2
+    gr_hooks.remove()
+
+    # Explicit norm_topk_prob=False (e.g., OLMoE / Qwen2-MoE) must be respected
+    olmoe = _ArchStub("mixtral", norm_flag=False)
+    ol_hooks = TransformerHookBank(olmoe)
+    assert ol_hooks.norm_topk_prob is False
+    with torch.inference_mode():
+        olmoe(torch.randn(1, 1, 8))
+        ol_col = ol_hooks.collect(source="experts")
+    assert sum(ol_col.moe["topk_weights"][0]) < 0.99
+    ol_hooks.remove()
+
+    # Unknown / Jamba without norm_topk_prob stays False
+    jamba = _ArchStub("jamba")
+    jb_hooks = TransformerHookBank(jamba)
+    assert jb_hooks.norm_topk_prob is False
+    jb_hooks.remove()

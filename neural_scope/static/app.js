@@ -1,7 +1,7 @@
 /**
  * Neural Scope Main Application Controller.
  * Connects binary WebSocket telemetry to the WebGL2 Neuron Observatory,
- * MoE Routing Matrix & 3D Circuit Pathways, HiDPI Attention Arcs,
+ * MoE Routing Matrix & 3D Expert Stack, HiDPI Attention Arcs,
  * History Ring-Buffer Scrubber, and Live Telemetry Inspector.
  */
 
@@ -64,10 +64,14 @@ const state = {
   pinnedExpert: null,     // { layer, expert } | null
   pinnedTokenSet: new Set(),
   headMode: "mean",
+  token0IsSpecial: true,
+  token0IsBos: false,
+  hideSinkUserOverride: false,
   promptTokens: [],
   allTokens: [],
   frames: [],             // Ring buffer of decoded ActivationFrame objects
   viewIndex: -1,
+  lastRenderedFrame: null,
 };
 
 // DOM Elements
@@ -98,6 +102,7 @@ const legendBar = $("legend-bar");
 const legendLo = $("legend-lo");
 const legendHi = $("legend-hi");
 const layerRail = $("layer-rail");
+const layerRailTrack = $("layer-rail-track");
 const neuronCanvas = $("neuron-canvas");
 const moeCanvas = $("moe-canvas");
 const lensCanvas = $("lens-canvas");
@@ -106,8 +111,6 @@ const btnSourceExperts = $("btn-source-experts");
 const btnSourceMlp = $("btn-source-mlp");
 const btnSourceLens = $("btn-source-lens");
 const moeDisplayGroup = $("moe-display-group");
-const moePathwaysWrap = $("moe-pathways-wrap");
-const moePathwaysToggle = $("moe-pathways-toggle");
 const lensDisplayGroup = $("lens-display-group");
 const lensMetricSelect = $("lens-metric-select");
 const normGroup = $("norm-group");
@@ -118,6 +121,9 @@ const trailSliderWrap = $("trail-slider-wrap");
 const attnScopeLabel = $("attn-scope-label");
 const attnLayerSelect = $("attn-layer-select");
 const attnHeadSelect = $("attn-head-select");
+const headStripWrap = $("head-strip-wrap");
+const hideSinkWrap = $("hide-sink-wrap");
+const hideSinkLabel = $("hide-sink-label");
 const hideSinkToggle = $("hide-sink-toggle");
 const attnMinSlider = $("attn-min-slider");
 const transcriptBody = $("transcript-body");
@@ -142,6 +148,43 @@ const pinnedExpertBar = $("pinned-expert-bar");
 const pinnedExpertLabel = $("pinned-expert-label");
 const btnClearExpert = $("btn-clear-expert");
 
+function isMoELayer(moe, layer) {
+  if (!moe || !Array.isArray(moe.moe_layers) || moe.moe_layers.length === 0) {
+    return true;
+  }
+  return moe.moe_layers.includes(layer);
+}
+
+function getFrameNeuronSource(meta) {
+  const raw = (meta && (meta.neuron_source || meta.source)) || "residual";
+  return raw === "mlp" ? "mlp" : "residual";
+}
+
+function isScaledMoEWeights(moe, rowWeights, w = 0) {
+  const scale =
+    moe && typeof moe.routed_scaling_factor === "number" ? moe.routed_scaling_factor : 1.0;
+  if (Math.abs(scale - 1.0) > 1e-3) return true;
+  if (w > 1.0) return true;
+  if (Array.isArray(rowWeights) && rowWeights.length > 0) {
+    let sum = 0;
+    for (let i = 0; i < rowWeights.length; i++) {
+      const v = rowWeights[i] || 0;
+      if (v > 1.0) return true;
+      sum += v;
+    }
+    if (sum > 1.05) return true;
+  }
+  return false;
+}
+
+function formatMoEWeight(w, moe, rowWeights) {
+  const val = Number(w) || 0;
+  if (isScaledMoEWeights(moe, rowWeights, val)) {
+    return val.toFixed(3);
+  }
+  return `${(val * 100).toFixed(1)}%`;
+}
+
 function defaultHudText() {
   if (state.source === "logit_lens") {
     return state.lensDisplay === "grid"
@@ -150,7 +193,7 @@ function defaultHudText() {
   }
   if (state.isMoE && state.source === "experts") {
     if (state.viewMode === "3d") {
-      return "Drag to orbit 3D expert circuits · Scroll to zoom · Click layer rail to solo · Double-click to reset";
+      return "Drag to orbit 3D MoE expert stack · Scroll to zoom · Click layer rail to solo · Double-click to reset";
     }
     const modeTag = state.moeDisplay === "heatmap" ? "Session Heatmap" : "Top-K Routing";
     return `${modeTag} · Scroll to zoom · Click any expert (L,E) to highlight its tokens · Click layer rail to solo`;
@@ -179,6 +222,10 @@ const moeRenderer = new MoERoutingRenderer(moeCanvas, {
   onHover: (info) => {
     if (!info) {
       neuronHud.textContent = defaultHudText();
+      return;
+    }
+    if (info.isDense) {
+      neuronHud.textContent = `L${String(info.layer).padStart(2, "0")} · Dense MLP layer (no MoE routing)`;
       return;
     }
     const status =
@@ -214,10 +261,20 @@ const lensRenderer = new LogitLensRenderer(lensCanvas, {
     const lTag = `L${String(info.layer).padStart(2, "0")}`;
     const top1 = formatLensToken(info.top1Text);
     const tgt = formatLensToken(info.targetText);
-    const prefix = info.mode === "grid" ? `Step #${info.frameIdx} · ` : "";
+    const inPart = info.tokenText !== undefined ? `In "${formatLensToken(info.tokenText)}" · ` : "";
+    const stepPart = info.mode === "grid" ? `Step #${info.step ?? info.frameIdx} · ` : "";
+    const sampledDiff =
+      info.sampledId !== null &&
+      info.sampledId !== undefined &&
+      info.targetId !== undefined &&
+      info.sampledId !== info.targetId;
+    const tgtLabel = sampledDiff ? `Argmax "${tgt}"` : `Target "${tgt}"`;
+    const sampledPart = sampledDiff
+      ? ` · Sampled "${formatLensToken(info.sampledText)}"`
+      : "";
     neuronHud.textContent =
-      `${prefix}${lTag} · Top-1 "${top1}" (${(info.top1Prob * 100).toFixed(1)}%) · ` +
-      `Target "${tgt}" #${info.targetRank} (${(info.targetProb * 100).toFixed(1)}%) · ` +
+      `${stepPart}${inPart}${lTag} · Top-1 "${top1}" (${(info.top1Prob * 100).toFixed(1)}%) · ` +
+      `${tgtLabel} #${info.targetRank} (${(info.targetProb * 100).toFixed(1)}%)${sampledPart} · ` +
       `H=${info.entropy.toFixed(2)} · KL=${info.kl.toFixed(2)}`;
   },
   onLayerClick: (layer) => {
@@ -228,6 +285,9 @@ const lensRenderer = new LogitLensRenderer(lensCanvas, {
     btnLive.classList.remove("active");
     setSelectedLayer(layer);
     showFrameAt(frameIdx, false);
+  },
+  onViewportChange: () => {
+    syncLayerRailViewport();
   },
 });
 
@@ -247,6 +307,25 @@ const attnRenderer = new AttentionArcRenderer({
     setHeadMode(headMode);
   },
 });
+
+function syncHideSinkUI() {
+  if (state.token0IsSpecial) {
+    hideSinkLabel.textContent = state.token0IsBos ? "Hide BOS Sink" : "Hide Start Sink";
+    hideSinkWrap.title = `Hide Token 0 (${state.token0IsBos ? "BOS" : "start special token"}) attention sink without renormalizing remaining weights`;
+  } else {
+    hideSinkLabel.textContent = "Hide Token 0";
+    hideSinkWrap.title =
+      "Token 0 is a content word (no BOS/special prefix) — check to hide Token 0 attention anyway";
+  }
+  if (headStripWrap) {
+    headStripWrap.title = attnRenderer.hideSink
+      ? "Per-head peak non-sink sharpness (excluding Token 0) — click any bar to solo that head"
+      : "Per-head peak attention weight (including Token 0) — click any bar to solo that head";
+  }
+}
+
+attnRenderer.hideSink = hideSinkToggle.checked;
+syncHideSinkUI();
 
 function setConnStatus(status, label) {
   connPill.className = `conn-pill ${status}`;
@@ -280,6 +359,52 @@ function updateLegend() {
   }
 }
 
+function syncLayerRailViewport() {
+  const curFrame = state.viewIndex >= 0 ? state.frames[state.viewIndex] : null;
+  const hasLens = Boolean(curFrame && curFrame.meta && curFrame.meta.logit_lens);
+  if (state.source === "logit_lens" && state.lensDisplay === "cascade" && hasLens) {
+    const zoomY = lensRenderer.zoomY || 1.0;
+    const panY = lensRenderer.panY || 0.0;
+    layerRailTrack.style.height = `${zoomY * 100}%`;
+    layerRailTrack.style.transform = `translateY(${-panY * 100}%)`;
+    layerRail.classList.toggle("rail-zoomed", zoomY >= 1.35);
+  } else {
+    layerRailTrack.style.height = "100%";
+    layerRailTrack.style.transform = "translateY(0)";
+    layerRail.classList.remove("rail-zoomed");
+  }
+}
+
+function syncSourceAndNormButtons(frame) {
+  const inNeuronView =
+    state.source !== "logit_lens" && !(state.isMoE && state.source === "experts");
+  const hasFrame = Boolean(frame && frame.meta);
+  const capturedSrc = hasFrame ? getFrameNeuronSource(frame.meta) : null;
+  const capturedNorm = hasFrame ? frame.meta.norm_mode || "delta" : null;
+
+  document.querySelectorAll("[data-source]").forEach((b) => {
+    const src = b.dataset.source;
+    if (inNeuronView && hasFrame) {
+      b.classList.toggle("active", src === capturedSrc);
+      b.classList.toggle("pending", state.source !== capturedSrc && src === state.source);
+    } else {
+      b.classList.toggle("active", src === state.source);
+      b.classList.remove("pending");
+    }
+  });
+
+  document.querySelectorAll("[data-norm]").forEach((b) => {
+    const nm = b.dataset.norm;
+    if (hasFrame && inNeuronView) {
+      b.classList.toggle("active", nm === capturedNorm);
+      b.classList.toggle("pending", state.normMode !== capturedNorm && nm === state.normMode);
+    } else {
+      b.classList.toggle("active", nm === state.normMode);
+      b.classList.remove("pending");
+    }
+  });
+}
+
 function syncPrimaryCanvasVisibility() {
   const showingLens = state.source === "logit_lens";
   const showingExperts = !showingLens && state.isMoE && state.source === "experts";
@@ -291,7 +416,6 @@ function syncPrimaryCanvasVisibility() {
 
   viewModeGroup.classList.toggle("hidden", showingLens);
   moeDisplayGroup.classList.toggle("hidden", !showingExperts);
-  moePathwaysWrap.classList.toggle("hidden", !showingExperts);
   lensDisplayGroup.classList.toggle("hidden", !showingLens);
   lensMetricSelect.classList.toggle("hidden", !(showingLens && state.lensDisplay === "grid"));
   normGroup.classList.toggle("hidden", !showingNeurons);
@@ -302,13 +426,14 @@ function syncPrimaryCanvasVisibility() {
 
   layerRail.classList.toggle("moe-aligned", showingExperts && state.viewMode === "2d");
   layerRail.classList.toggle("lens-aligned", showingLens);
+  syncLayerRailViewport();
 
   if (showingLens) {
     primaryPanelTitle.textContent =
       state.lensDisplay === "grid" ? "LOGIT LENS · TOKEN × LAYER MATRIX" : "LIVE LOGIT LENS · LAYER CASCADE";
   } else if (showingExperts) {
     primaryPanelTitle.textContent =
-      state.viewMode === "3d" ? "3D EXPERT CIRCUIT PATHWAYS" : "MOE EXPERT ROUTING MATRIX";
+      state.viewMode === "3d" ? "3D MOE EXPERT STACK" : "MOE EXPERT ROUTING MATRIX";
   } else {
     primaryPanelTitle.textContent = "NEURON ACTIVATION MATRIX";
   }
@@ -329,14 +454,16 @@ function setSource(src, notifyServer = true) {
     state.prevNonLensSource = src;
   }
   state.source = src;
-  document.querySelectorAll("[data-source]").forEach((b) => {
-    b.classList.toggle("active", b.dataset.source === src);
-  });
+  const curFrame =
+    state.viewIndex >= 0 && state.viewIndex < state.frames.length
+      ? state.frames[state.viewIndex]
+      : null;
+  syncSourceAndNormButtons(curFrame);
   syncPrimaryCanvasVisibility();
   if (notifyServer) {
     sendJson({ type: "config", source: src });
   }
-  if (state.viewIndex >= 0 && state.viewIndex < state.frames.length) {
+  if (curFrame) {
     showFrameAt(state.viewIndex, false);
   }
 }
@@ -383,6 +510,7 @@ function populateModelSelectors(info) {
     moeRenderer.nLayers = info.n_layers;
     moeRenderer.nExperts = info.n_experts;
     moeRenderer.topK = info.moe_top_k;
+    moeRenderer.moeLayers = info.moe_layers || [];
     neuronDimsLabel.textContent = `${info.n_layers}L × ${info.n_experts}E · Top-${info.moe_top_k}`;
 
     configurePresetsForModel(true);
@@ -424,26 +552,27 @@ function populateModelSelectors(info) {
     attnHeadSelect.appendChild(opt);
   }
 
-  // Build per-layer rail (aligned 1:1 with matrix rows even at 48 layers)
-  layerRail.innerHTML = "";
+  // Build per-layer rail inside zoomable track (aligned 1:1 with matrix rows even at 48 layers)
+  layerRailTrack.innerHTML = "";
   const isDenseRail = info.n_layers >= 40;
   layerRail.classList.toggle("dense-layers", isDenseRail);
   const frag = document.createDocumentFragment();
   for (let l = 0; l < info.n_layers; l++) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "layer-row-bar";
+    const hideNum = isDenseRail && l % 2 !== 0 && l !== info.n_layers - 1;
+    btn.className = hideNum ? "layer-row-bar dense-hide-num" : "layer-row-bar";
     btn.dataset.layer = String(l);
     const fillCls = state.isMoE ? "layer-energy-fill moe-fill" : "layer-energy-fill";
-    const showNum = !isDenseRail || l % 2 === 0 || l === info.n_layers - 1;
-    const labelTxt = showNum ? String(l).padStart(2, "0") : "";
+    const labelTxt = String(l).padStart(2, "0");
     btn.innerHTML = `<span>${labelTxt}</span><span class="${fillCls}" style="width:12%"></span>`;
     btn.addEventListener("click", () => {
       setSelectedLayer(state.selectedLayer === l ? -1 : l);
     });
     frag.appendChild(btn);
   }
-  layerRail.appendChild(frag);
+  layerRailTrack.appendChild(frag);
+  syncLayerRailViewport();
 }
 
 function setSelectedLayer(layer) {
@@ -454,14 +583,14 @@ function setSelectedLayer(layer) {
   attnRenderer.selectedLayer = layer;
   attnLayerSelect.value = String(layer);
 
-  for (const el of layerRail.children) {
+  for (const el of layerRailTrack.children) {
     el.classList.toggle("selected", Number(el.dataset.layer) === layer);
   }
-  updateAttnScopeLabel();
   neuronRenderer.render();
   moeRenderer.render();
   lensRenderer.render();
   attnRenderer.refresh();
+  updateAttnScopeLabel();
 
   if (state.viewIndex >= 0 && state.frames[state.viewIndex]) {
     const curFrame = state.frames[state.viewIndex];
@@ -478,8 +607,10 @@ function computePinnedExpertHits(pinned) {
   const { layer, expert } = pinned;
   for (const f of state.frames) {
     const moe = f.meta && f.meta.moe;
-    if (!moe || !moe.topk_indices || !moe.topk_indices[layer]) continue;
-    if (moe.topk_indices[layer].includes(expert)) {
+    if (!moe || !isMoELayer(moe, layer)) continue;
+    const row = moe.topk_indices && moe.topk_indices[layer];
+    if (!row || !row.length) continue;
+    if (row.includes(expert)) {
       hits.add(f.meta.token_index);
     }
   }
@@ -520,8 +651,8 @@ function setHeadMode(mode) {
   state.headMode = mode;
   attnRenderer.headMode = mode;
   attnHeadSelect.value = String(mode);
-  updateAttnScopeLabel();
   attnRenderer.refresh();
+  updateAttnScopeLabel();
 }
 
 function updateAttnScopeLabel() {
@@ -532,12 +663,21 @@ function updateAttnScopeLabel() {
       : state.headMode === "max"
         ? "Max Heads"
         : "Mean Heads";
-  attnScopeLabel.textContent = `${lStr} · ${hStr}`;
+  let sinkStr = "";
+  if (attnRenderer.isSinkMasked) {
+    const sinkName = state.token0IsBos
+      ? "BOS sink"
+      : state.token0IsSpecial
+        ? "Start sink"
+        : "Token 0";
+    sinkStr = ` · ${sinkName} hidden (${(attnRenderer.hiddenSinkWeight * 100).toFixed(1)}%)`;
+  }
+  attnScopeLabel.textContent = `${lStr} · ${hStr}${sinkStr}`;
 }
 
 function updateLayerRail(frame) {
   const m = frame.meta;
-  const bars = layerRail.children;
+  const bars = layerRailTrack.children;
 
   if (state.source === "logit_lens" && m.logit_lens) {
     const lens = m.logit_lens;
@@ -548,6 +688,7 @@ function updateLayerRail(frame) {
     const ents = lens.entropy || [];
     const cLayer = lens.crystallize_layer ?? -1;
     for (let i = 0; i < Math.min(bars.length, tProbs.length); i++) {
+      bars[i].classList.remove("dense-layer");
       const fill = bars[i].querySelector(".layer-energy-fill");
       const pTgt = tProbs[i] ?? 0;
       if (fill) {
@@ -570,23 +711,38 @@ function updateLayerRail(frame) {
   }
 
   if (state.isMoE && state.source === "experts" && m.moe) {
-    const ent = m.moe.layer_entropy || [];
-    const turn = m.moe.layer_turnover || [];
-    const topkIdx = m.moe.topk_indices || [];
-    const topkW = m.moe.topk_weights || [];
+    const moe = m.moe;
+    const moeSet =
+      Array.isArray(moe.moe_layers) && moe.moe_layers.length ? new Set(moe.moe_layers) : null;
+    const ent = moe.layer_entropy || [];
+    const turn = moe.layer_turnover || [];
+    const topkIdx = moe.topk_indices || [];
+    const topkW = moe.topk_weights || [];
     for (let i = 0; i < Math.min(bars.length, m.n_layers); i++) {
       const fill = bars[i].querySelector(".layer-energy-fill");
+      const isMoE = !moeSet || moeSet.has(i);
+      if (!isMoE) {
+        bars[i].classList.add("dense-layer");
+        if (fill) {
+          fill.classList.remove("lens-fill", "moe-fill");
+          fill.style.width = "0%";
+        }
+        bars[i].title = `Layer L${i}: Dense MLP (no MoE routing)`;
+        continue;
+      }
+      bars[i].classList.remove("dense-layer");
       const hVal = ent[i] ?? 0;
       const tVal = turn[i] ?? 0;
-      // Show routing sharpness (1 - entropy) or turnover energy cleanly
       if (fill) {
         fill.classList.remove("lens-fill");
         fill.classList.add("moe-fill");
         const pct = Math.max(8, Math.round((1.0 - hVal * 0.85) * 100));
         fill.style.width = `${pct}%`;
       }
-      const topE = topkIdx[i] && topkIdx[i].length ? `E${topkIdx[i][0]}` : "—";
-      const topW = topkW[i] && topkW[i].length ? `${(topkW[i][0] * 100).toFixed(1)}%` : "";
+      const idRow = topkIdx[i] || [];
+      const wRow = topkW[i] || [];
+      const topE = idRow.length ? `E${idRow[0]}` : "—";
+      const topW = wRow.length ? formatMoEWeight(wRow[0], moe, wRow) : "";
       bars[i].title = `Layer L${i}: Entropy=${hVal.toFixed(2)}, Drift=${Math.round(tVal * 100)}%, Top-1=${topE} (${topW})`;
     }
     return;
@@ -599,6 +755,7 @@ function updateLayerRail(frame) {
     if (s.l2 > maxL2) maxL2 = s.l2;
   }
   for (let i = 0; i < Math.min(bars.length, layerStats.length); i++) {
+    bars[i].classList.remove("dense-layer");
     const fill = bars[i].querySelector(".layer-energy-fill");
     if (fill) {
       fill.classList.remove("moe-fill");
@@ -619,8 +776,12 @@ function computeCumulativeCountsUpTo(endIdx) {
   for (let i = 0; i <= limit; i++) {
     const moe = state.frames[i].meta && state.frames[i].meta.moe;
     if (!moe || !moe.topk_indices) continue;
+    const moeSet =
+      Array.isArray(moe.moe_layers) && moe.moe_layers.length ? new Set(moe.moe_layers) : null;
     for (let l = 0; l < Math.min(L, moe.topk_indices.length); l++) {
+      if (moeSet && !moeSet.has(l)) continue;
       const row = moe.topk_indices[l];
+      if (!row || !row.length) continue;
       const base = l * E;
       for (let k = 0; k < row.length; k++) {
         const e = row[k];
@@ -635,13 +796,21 @@ function renderLogits(frame) {
   const m = frame && frame.meta ? frame.meta : null;
   if (!m) return;
   const lens = m.logit_lens || null;
+  const sampled = m.sampled_token || null;
   const selL = state.selectedLayer;
   const hasLayerLens =
     Boolean(lens && lens.topk_tokens && selL >= 0 && selL < lens.topk_tokens.length);
   const showLayerLens = hasLayerLens && state.logitsFollowLayer;
 
   let items = m.top_logits || [];
-  let targetId = lens ? lens.target_id : null;
+  const argmaxId =
+    lens && lens.target_id !== undefined
+      ? lens.target_id
+      : m.top_logits && m.top_logits.length
+        ? m.top_logits[0].id
+        : null;
+  const sampledDiffers =
+    sampled !== null && argmaxId !== null && sampled.id !== argmaxId;
 
   if (showLayerLens) {
     const toks = lens.topk_tokens[selL] || [];
@@ -654,7 +823,7 @@ function renderLogits(frame) {
     logitsLensPill.classList.add("layer-active");
     logitsHint.textContent = `Rank #${lens.target_ranks[selL]}`;
   } else {
-    logitsPanelTitle.textContent = "NEXT-TOKEN LOGITS";
+    logitsPanelTitle.textContent = "NEXT-TOKEN PROBS";
     logitsLensPill.classList.remove("layer-active");
     if (lens) {
       const cL = lens.crystallize_layer ?? (lens.target_probs ? lens.target_probs.length - 1 : 0);
@@ -662,30 +831,77 @@ function renderLogits(frame) {
         ? `Final · Show L${String(selL).padStart(2, "0")}`
         : `★ Lock L${String(cL).padStart(2, "0")}`;
       logitsLensPill.classList.remove("hidden");
-      logitsHint.textContent = "Top 5";
+      logitsHint.textContent = sampledDiffers ? `Sampled #${sampled.rank}` : "Top 5";
     } else {
       logitsLensPill.classList.add("hidden");
-      logitsHint.textContent = "Top 5";
+      logitsHint.textContent = sampledDiffers ? `Sampled #${sampled.rank}` : "Top 5";
     }
   }
+
+  const formatProbPct = (p) => {
+    const val = (p || 0) * 100;
+    if (val > 0 && val < 1) return `${val.toFixed(1)}%`;
+    return `${Math.round(val)}%`;
+  };
+
+  const buildLogitRow = (item, isArgmax, isSampled, extraClass = "", rankTag = null) => {
+    const row = document.createElement("div");
+    row.className =
+      `logit-row${isArgmax ? " target-match" : ""}` +
+      `${isSampled ? " sampled-match" : ""}` +
+      `${extraClass ? ` ${extraClass}` : ""}`;
+    const tokLabel = formatLensToken(item.text ?? "");
+    const prob = item.prob || 0;
+    const pct = Math.min(100, Math.round(prob * 100));
+
+    let tagHtml = "";
+    if (rankTag) {
+      tagHtml = `<span class="logit-tag tag-sampled">${rankTag}</span>`;
+    } else if (isSampled && isArgmax) {
+      tagHtml = '<span class="logit-tag tag-both">SMP</span>';
+    } else if (isSampled) {
+      tagHtml = '<span class="logit-tag tag-sampled">SMP</span>';
+    } else if (isArgmax && sampled) {
+      tagHtml = '<span class="logit-tag tag-argmax">MAX</span>';
+    }
+
+    row.innerHTML = `
+      <span class="logit-tok"><span class="logit-tok-text"></span>${tagHtml}</span>
+      <div class="logit-bar-bg"><div class="logit-bar-fill" style="width:${Math.max(2, pct)}%"></div></div>
+      <span class="logit-prob">${formatProbPct(prob)}</span>
+    `;
+    row.querySelector(".logit-tok-text").textContent = tokLabel || "∅";
+    if (isSampled && sampled) {
+      const pRaw = ((sampled.prob || 0) * 100).toFixed(1);
+      const pSmp = ((sampled.sample_prob || 0) * 100).toFixed(1);
+      row.title = `Sampled token (raw rank #${sampled.rank}, raw ${pRaw}%, post-sampling ${pSmp}%)`;
+    } else if (isArgmax) {
+      row.title = `Final argmax token (${(prob * 100).toFixed(1)}%)`;
+    }
+    return row;
+  };
 
   if (items && items.length) {
     logitsList.innerHTML = "";
     const frag = document.createDocumentFragment();
+    let sampledShown = false;
     for (let idx = 0; idx < items.length; idx++) {
       const item = items[idx];
-      const row = document.createElement("div");
-      const isTarget = targetId !== null ? item.id === targetId : idx === 0;
-      row.className = `logit-row${isTarget ? " target-match" : ""}`;
-      const tokLabel = formatLensToken(item.text ?? "");
-      const pct = Math.round((item.prob || 0) * 100);
-      row.innerHTML = `
-        <span class="logit-tok"></span>
-        <div class="logit-bar-bg"><div class="logit-bar-fill" style="width:${Math.max(2, pct)}%"></div></div>
-        <span class="logit-prob">${pct}%</span>
-      `;
-      row.querySelector(".logit-tok").textContent = tokLabel || "∅";
-      frag.appendChild(row);
+      const isArgmax = argmaxId !== null ? item.id === argmaxId : idx === 0;
+      const isSampled = sampled !== null && item.id === sampled.id;
+      if (isSampled) sampledShown = true;
+      frag.appendChild(buildLogitRow(item, isArgmax, isSampled));
+    }
+    if (!showLayerLens && sampled && !sampledShown) {
+      frag.appendChild(
+        buildLogitRow(
+          { id: sampled.id, text: sampled.text, prob: sampled.prob },
+          false,
+          true,
+          "sampled-outside",
+          `#${sampled.rank}`
+        )
+      );
     }
     logitsList.appendChild(frag);
   }
@@ -723,8 +939,13 @@ function renderTopSpikes(topNeurons, normMode) {
       <span class="${isPos ? "spike-pos" : "spike-neg"}">${isPos ? "+" : ""}${val.toFixed(2)}${suffix}</span>
     `;
     btn.addEventListener("click", () => {
-      if (state.isMoE && state.source === "experts") {
-        setSource("residual", false);
+      if (state.source === "experts" || state.source === "logit_lens") {
+        const curFrame =
+          state.viewIndex >= 0 && state.viewIndex < state.frames.length
+            ? state.frames[state.viewIndex]
+            : null;
+        const frameSrc = curFrame ? getFrameNeuronSource(curFrame.meta) : "residual";
+        setSource(frameSrc, true);
       }
       setSelectedLayer(item.layer);
       neuronRenderer.focusNeuron(item.layer, item.neuron);
@@ -743,20 +964,30 @@ function renderMoEInspector(frame) {
   }
 
   const selLayer = state.selectedLayer;
-  const ent =
-    selLayer >= 0 && moe.layer_entropy && moe.layer_entropy[selLayer] !== undefined
-      ? moe.layer_entropy[selLayer]
-      : moe.mean_entropy ?? 0;
-  const turn =
-    selLayer >= 0 && moe.layer_turnover && moe.layer_turnover[selLayer] !== undefined
-      ? moe.layer_turnover[selLayer]
-      : moe.mean_turnover ?? 0;
+  const selIsDense = selLayer >= 0 && !isMoELayer(moe, selLayer);
 
-  moeEntropyVal.textContent = `${ent.toFixed(2)}${selLayer >= 0 ? ` (L${selLayer})` : ""}`;
-  moeEntropyBar.style.width = `${Math.round(ent * 100)}%`;
-  moeTurnoverVal.textContent = `${Math.round(turn * 100)}%`;
-  moeTurnoverBar.style.width = `${Math.round(turn * 100)}%`;
-  statMoe.textContent = `H ${ent.toFixed(2)} · Δ ${Math.round(turn * 100)}%`;
+  if (selIsDense) {
+    moeEntropyVal.textContent = `Dense (L${selLayer})`;
+    moeEntropyBar.style.width = "0%";
+    moeTurnoverVal.textContent = "—";
+    moeTurnoverBar.style.width = "0%";
+    statMoe.textContent = `L${selLayer} · Dense MLP`;
+  } else {
+    const ent =
+      selLayer >= 0 && moe.layer_entropy && moe.layer_entropy[selLayer] !== undefined
+        ? moe.layer_entropy[selLayer]
+        : moe.mean_entropy ?? 0;
+    const turn =
+      selLayer >= 0 && moe.layer_turnover && moe.layer_turnover[selLayer] !== undefined
+        ? moe.layer_turnover[selLayer]
+        : moe.mean_turnover ?? 0;
+
+    moeEntropyVal.textContent = `${ent.toFixed(2)}${selLayer >= 0 ? ` (L${selLayer})` : ""}`;
+    moeEntropyBar.style.width = `${Math.round(ent * 100)}%`;
+    moeTurnoverVal.textContent = `${Math.round(turn * 100)}%`;
+    moeTurnoverBar.style.width = `${Math.round(turn * 100)}%`;
+    statMoe.textContent = `H ${ent.toFixed(2)} · Δ ${Math.round(turn * 100)}%`;
+  }
 
   if (state.moeTab === "neurons") {
     renderTopSpikes(m.top_neurons, m.norm_mode);
@@ -767,10 +998,33 @@ function renderMoEInspector(frame) {
   const frag = document.createDocumentFragment();
 
   if (state.moeTab === "layer") {
-    const targetL = selLayer >= 0 ? selLayer : 0;
+    const defaultMoELayer =
+      Array.isArray(moe.moe_layers) && moe.moe_layers.length ? moe.moe_layers[0] : 0;
+    const targetL = selLayer >= 0 ? selLayer : defaultMoELayer;
+    if (!isMoELayer(moe, targetL)) {
+      const note = document.createElement("div");
+      note.className = "placeholder-note";
+      note.style.padding = "8px 4px";
+      note.textContent = `Layer L${targetL} is a dense MLP layer (no MoE routing).`;
+      spikesList.appendChild(note);
+      return;
+    }
+
     const ids = (moe.topk_indices && moe.topk_indices[targetL]) || [];
     const ws = (moe.topk_weights && moe.topk_weights[targetL]) || [];
-    const maxW = Math.max(0.01, ws[0] || 0.2);
+    if (!ids.length) {
+      const note = document.createElement("div");
+      note.className = "placeholder-note";
+      note.style.padding = "8px 4px";
+      note.textContent = `No routed experts recorded for Layer L${targetL}.`;
+      spikesList.appendChild(note);
+      return;
+    }
+
+    let maxW = 1e-4;
+    for (let k = 0; k < ws.length; k++) {
+      if ((ws[k] || 0) > maxW) maxW = ws[k];
+    }
 
     for (let k = 0; k < ids.length; k++) {
       const e = ids[k];
@@ -782,11 +1036,12 @@ function renderMoEInspector(frame) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = `expert-row${isPinned ? " pinned" : ""}`;
-      const barPct = Math.max(4, Math.round((w / maxW) * 100));
+      const barPct = Math.max(4, Math.min(100, Math.round((w / maxW) * 100)));
+      const formattedW = formatMoEWeight(w, moe, ws);
       btn.innerHTML = `
         <span class="spike-id">L${String(targetL).padStart(2, "0")}·E${String(e).padStart(3, "0")}</span>
         <div class="expert-bar-bg"><div class="expert-bar-fill" style="width:${barPct}%"></div></div>
-        <span class="expert-val">${(w * 100).toFixed(1)}%</span>
+        <span class="expert-val">${formattedW}</span>
       `;
       btn.addEventListener("click", () => {
         if (isPinned) {
@@ -813,7 +1068,7 @@ function renderMoEInspector(frame) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = `expert-row${isPinned ? " pinned" : ""}`;
-    const barPct = Math.max(5, Math.round((item.pct / maxPct) * 100));
+    const barPct = Math.max(5, Math.min(100, Math.round((item.pct / maxPct) * 100)));
     btn.innerHTML = `
       <span class="spike-id">L${String(item.layer).padStart(2, "0")}·E${String(item.expert).padStart(3, "0")}</span>
       <div class="expert-bar-bg"><div class="expert-bar-fill" style="width:${barPct}%"></div></div>
@@ -870,11 +1125,32 @@ function renderTranscript(activeTokenIndex) {
   }
 }
 
-function showFrameAt(index, autoScroll = true) {
+function showFrameAt(index, autoScroll = true, opts = {}) {
   if (index < 0 || index >= state.frames.length) return;
   state.viewIndex = index;
   const frame = state.frames[index];
   const m = frame.meta;
+  const prevFrame = state.lastRenderedFrame;
+  const isSameFrame = frame === prevFrame;
+  const isSequential =
+    prevFrame !== null &&
+    prevFrame.meta &&
+    typeof m.step === "number" &&
+    typeof prevFrame.meta.step === "number" &&
+    m.step === prevFrame.meta.step + 1;
+
+  const capturedSrc = getFrameNeuronSource(m);
+  const capturedNorm = m.norm_mode || "delta";
+  const neuronConfigChanged =
+    prevFrame !== null &&
+    prevFrame.meta &&
+    (getFrameNeuronSource(prevFrame.meta) !== capturedSrc ||
+      (prevFrame.meta.norm_mode || "delta") !== capturedNorm ||
+      prevFrame.meta.n_layers !== m.n_layers ||
+      prevFrame.meta.n_neurons !== m.n_neurons);
+
+  const clearMoeTrail = Boolean(opts.clearTrail) || !isSequential;
+  const clearNeuronTrail = Boolean(opts.clearTrail) || !isSequential || neuronConfigChanged;
 
   scrubber.max = String(Math.max(0, state.frames.length - 1));
   scrubber.value = String(index);
@@ -896,35 +1172,54 @@ function showFrameAt(index, autoScroll = true) {
       attnRenderer.setHighlightedTokens(state.pinnedTokenSet);
     }
 
-    if (state.source === "experts") {
-      const modeStr = state.moeDisplay === "heatmap" ? "SESSION HEATMAP" : `TOP-${m.moe.top_k} LIVE`;
-      const regStr = m.moe.regime ? ` · ${m.moe.regime.toUpperCase()}` : "";
-      neuronDimsLabel.textContent = `${m.n_layers}L × ${m.moe.n_experts}E · ${modeStr}${regStr}`;
-    } else if (state.source !== "logit_lens") {
-      neuronDimsLabel.textContent = `${m.n_layers}L × ${m.n_neurons.toLocaleString()}N · ${state.source.toUpperCase()} (${m.norm_mode})`;
+    if (isSameFrame) {
+      moeRenderer.render();
+    } else {
+      const cumCounts = computeCumulativeCountsUpTo(index);
+      moeRenderer.setFrame(frame, cumCounts, index + 1, { clearTrail: clearMoeTrail });
     }
-
-    const cumCounts = computeCumulativeCountsUpTo(index);
-    moeRenderer.setFrame(frame, cumCounts, index + 1);
   } else {
     statNeurons.textContent = (m.n_layers * m.n_neurons).toLocaleString();
-    if (state.source !== "logit_lens") {
-      neuronDimsLabel.textContent = `${m.n_layers}L × ${m.n_neurons.toLocaleString()}N · ${m.source.toUpperCase()} (${m.norm_mode})`;
+  }
+
+  // Format primary header dimensions label honestly from the displayed frame's actual metadata
+  if (state.source === "logit_lens") {
+    if (m.logit_lens) {
+      const tgt = formatLensToken(m.logit_lens.target_text);
+      const cL = String(m.logit_lens.crystallize_layer ?? m.n_layers - 1).padStart(2, "0");
+      const modeTag = state.lensDisplay === "grid" ? `${state.frames.length} TOK` : "CASCADE";
+      neuronDimsLabel.textContent = `${m.n_layers}L · ${modeTag} · Target "${tgt}" · ★ Lock L${cL}`;
+    } else {
+      neuronDimsLabel.textContent = `${m.n_layers}L · LOGIT LENS UNAVAILABLE FOR THIS FRAME`;
     }
+  } else if (state.isMoE && state.source === "experts" && m.moe) {
+    const modeStr = state.moeDisplay === "heatmap" ? "SESSION HEATMAP" : `TOP-${m.moe.top_k} LIVE`;
+    const regStr = m.moe.regime ? ` · ${m.moe.regime.toUpperCase()}` : "";
+    neuronDimsLabel.textContent = `${m.n_layers}L × ${m.moe.n_experts}E · ${modeStr}${regStr}`;
+  } else {
+    const nextDiffers = state.source !== capturedSrc || state.normMode !== capturedNorm;
+    const pendingCue = nextDiffers
+      ? ` · next: ${state.source.toUpperCase()} (${state.normMode})`
+      : "";
+    neuronDimsLabel.textContent =
+      `${m.n_layers}L × ${m.n_neurons.toLocaleString()}N · ${capturedSrc.toUpperCase()} (${capturedNorm})${pendingCue}`;
   }
 
-  if (state.source === "logit_lens" && m.logit_lens) {
-    const tgt = formatLensToken(m.logit_lens.target_text);
-    const cL = String(m.logit_lens.crystallize_layer ?? m.n_layers - 1).padStart(2, "0");
-    const modeTag = state.lensDisplay === "grid" ? `${state.frames.length} TOK` : "CASCADE";
-    neuronDimsLabel.textContent = `${m.n_layers}L · ${modeTag} · Target "${tgt}" · ★ Lock L${cL}`;
-  }
+  syncSourceAndNormButtons(frame);
 
-  neuronRenderer.updateFrame(frame.neurons, m.n_layers, m.n_neurons);
+  if (!isSameFrame) {
+    neuronRenderer.updateFrame(frame.neurons, m.n_layers, m.n_neurons, {
+      clearTrail: clearNeuronTrail,
+    });
+  }
+  state.lastRenderedFrame = frame;
+
   lensRenderer.setState(state.frames, index);
+  syncLayerRailViewport();
   updateLayerRail(frame);
   attnRenderer.syncTokens(state.allTokens, state.promptTokens.length);
   attnRenderer.setFrame(frame, autoScroll);
+  updateAttnScopeLabel();
   renderLogits(frame);
   if (state.isMoE && m.moe) {
     renderMoEInspector(frame);
@@ -989,11 +1284,25 @@ function connectWebSocket() {
       state.allTokens = state.promptTokens.slice();
       state.frames = [];
       state.viewIndex = -1;
-      neuronRenderer.highlightLayer = -1;
-      moeRenderer.clearTrail();
+      state.lastRenderedFrame = null;
+
+      state.token0IsSpecial =
+        msg.token0_is_special !== undefined ? Boolean(msg.token0_is_special) : true;
+      state.token0IsBos = Boolean(msg.token0_is_bos);
+      if (!state.hideSinkUserOverride) {
+        hideSinkToggle.checked = state.token0IsSpecial;
+        attnRenderer.hideSink = hideSinkToggle.checked;
+      }
+      syncHideSinkUI();
+
+      neuronRenderer.reset();
+      moeRenderer.reset();
       lensRenderer.setState([], -1);
+      syncLayerRailViewport();
+      syncSourceAndNormButtons(null);
       setPinnedExpert(null);
       attnRenderer.setPromptTokens(state.promptTokens);
+      updateAttnScopeLabel();
       setConnStatus("streaming", "Streaming");
       updateTransportButtons();
     } else if (msg.type === "session_end" || msg.type === "stopped") {
@@ -1060,9 +1369,7 @@ speedSelect.addEventListener("change", () => {
 scrubber.addEventListener("input", () => {
   state.followLive = false;
   btnLive.classList.remove("active");
-  neuronRenderer.clearTrail();
-  moeRenderer.clearTrail();
-  showFrameAt(Number(scrubber.value), false);
+  showFrameAt(Number(scrubber.value), false, { clearTrail: true });
 });
 
 btnLive.addEventListener("click", () => {
@@ -1107,11 +1414,6 @@ document.querySelectorAll("[data-moe-display]").forEach((btn) => {
       moeRenderer.render();
     }
   });
-});
-
-moePathwaysToggle.addEventListener("change", () => {
-  moeRenderer.showPathways = moePathwaysToggle.checked;
-  moeRenderer.render();
 });
 
 // Logit Lens controls
@@ -1180,10 +1482,13 @@ btnClearExpert.addEventListener("click", () => {
 
 document.querySelectorAll("[data-norm]").forEach((btn) => {
   btn.addEventListener("click", () => {
-    document.querySelectorAll("[data-norm]").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
     state.normMode = btn.dataset.norm;
     sendJson({ type: "config", norm_mode: state.normMode });
+    if (state.viewIndex >= 0 && state.frames[state.viewIndex]) {
+      showFrameAt(state.viewIndex, false);
+    } else {
+      syncSourceAndNormButtons(null);
+    }
   });
 });
 
@@ -1235,8 +1540,11 @@ attnHeadSelect.addEventListener("change", () => {
 });
 
 hideSinkToggle.addEventListener("change", () => {
+  state.hideSinkUserOverride = true;
   attnRenderer.hideSink = hideSinkToggle.checked;
+  syncHideSinkUI();
   attnRenderer.refresh();
+  updateAttnScopeLabel();
 });
 
 attnMinSlider.addEventListener("input", () => {
@@ -1254,10 +1562,10 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     state.followLive = false;
     btnLive.classList.remove("active");
-    showFrameAt(state.viewIndex - 1, false);
+    showFrameAt(state.viewIndex - 1, false, { clearTrail: true });
   } else if (e.key === "ArrowRight" && state.viewIndex < state.frames.length - 1) {
     e.preventDefault();
-    showFrameAt(state.viewIndex + 1, false);
+    showFrameAt(state.viewIndex + 1, false, { clearTrail: true });
   } else if (e.key === "ArrowUp" && state.modelInfo) {
     e.preventDefault();
     const next = state.selectedLayer <= 0 ? state.modelInfo.n_layers - 1 : state.selectedLayer - 1;

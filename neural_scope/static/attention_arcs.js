@@ -28,6 +28,8 @@ export class AttentionArcRenderer {
     this.headMode = "mean";  // "mean" | "max" | number (0..H-1)
     this.hideSink = true;
     this.minWeight = 0.025;
+    this.hiddenSinkWeight = 0;
+    this.isSinkMasked = false;
 
     this._tokenEls = [];
     this._weights = new Float32Array(0);
@@ -61,8 +63,13 @@ export class AttentionArcRenderer {
   setPromptTokens(promptTokens) {
     this.tokens = promptTokens.slice();
     this.promptLen = promptTokens.length;
+    this.frame = null;
+    this._weights = new Float32Array(0);
+    this.hiddenSinkWeight = 0;
+    this.isSinkMasked = false;
     this.activeTokenIndex = this.tokens.length - 1;
     this._rebuildTokenRail();
+    this.renderArcs();
   }
 
   appendToken(tokenText) {
@@ -162,6 +169,8 @@ export class AttentionArcRenderer {
 
     if (!L || !H || !S) {
       this._weights = new Float32Array(0);
+      this.hiddenSinkWeight = 0;
+      this.isSinkMasked = false;
       return;
     }
 
@@ -170,7 +179,7 @@ export class AttentionArcRenderer {
     const lEnd = this.selectedLayer >= 0 ? lStart + 1 : L;
     const layerCount = lEnd - lStart;
 
-    // Also compute per-head peak non-sink sharpness for the head selector strip
+    // Also compute per-head peak sharpness for the head selector strip
     const headSharp = new Float32Array(H);
     const sinkOffset = this.hideSink && offset === 0 && S > 1 ? 1 : 0;
 
@@ -218,15 +227,15 @@ export class AttentionArcRenderer {
       for (let s = 0; s < S; s++) out[s] *= invL;
     }
 
-    // Mask BOS attention sink if requested and re-normalize remaining weights softly
+    // Mask Token 0 attention sink without renormalizing remaining weights so
+    // displayed percentages stay truthful and quantization noise is never amplified.
     if (this.hideSink && offset === 0 && S > 1) {
+      this.hiddenSinkWeight = out[0];
+      this.isSinkMasked = true;
       out[0] = 0.0;
-      let sum = 0.0;
-      for (let s = 1; s < S; s++) sum += out[s];
-      if (sum > 1e-4 && this.headMode !== "max") {
-        const scale = 1.0 / sum;
-        for (let s = 1; s < S; s++) out[s] = Math.min(1.0, out[s] * scale);
-      }
+    } else {
+      this.hiddenSinkWeight = 0;
+      this.isSinkMasked = false;
     }
 
     this._weights = out;

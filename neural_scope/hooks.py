@@ -15,6 +15,7 @@ Design goals:
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -22,6 +23,8 @@ from typing import Any, Literal
 import numpy as np
 import torch
 import torch.nn as nn
+
+logger = logging.getLogger(__name__)
 
 ActivationSource = Literal["mlp", "residual", "experts", "logit_lens"]
 NormMode = Literal["delta", "raw"]
@@ -37,6 +40,10 @@ class MoELayerSpec:
     n_experts: int
     top_k: int
     norm_topk_prob: bool
+    scoring_func: str = "softmax"
+    routed_scaling_factor: float = 1.0
+    n_group: int = 1
+    topk_group: int = 1
     shared_expert: nn.Module | None = None
 
 
@@ -57,11 +64,14 @@ class CollectedActivations:
 def find_final_norm(model: nn.Module) -> nn.Module | None:
     """Locate the final normalization module applied before `lm_head`."""
     candidates = [
-        ("model", "norm"),                       # Qwen3, Qwen3-MoE, GraniteMoE, Llama, Gemma, Mistral, OLMoE, DeepSeek, Phi
+        ("model", "norm"),                         # Qwen3, Qwen3-MoE, GraniteMoE, Llama, Gemma, Mistral, OLMoE, DeepSeek, Phi-3/4
+        ("model", "final_layernorm"),              # Phi-1/1.5/2, Jamba, Persimmon
+        ("model", "final_layer_norm"),             # Custom / OPT-like variants
+        ("model", "final_norm"),                   # Custom decoder variants
         ("model", "decoder", "final_layer_norm"),  # OPT
-        ("transformer", "ln_f"),                 # GPT-2, Falcon, StarCoder
-        ("gpt_neox", "final_layer_norm"),        # Pythia / GPT-NeoX
-        ("transformer", "norm_f"),               # MPT / DBRX
+        ("transformer", "ln_f"),                   # GPT-2, Falcon, StarCoder
+        ("gpt_neox", "final_layer_norm"),          # Pythia / GPT-NeoX
+        ("transformer", "norm_f"),                 # MPT / DBRX
     ]
     for path in candidates:
         obj: Any = model
@@ -217,17 +227,70 @@ def find_moe_spec(layer: nn.Module, layer_idx: int, config: Any | None = None) -
         top_k = min(2, n_experts)
     top_k = min(top_k, n_experts)
 
-    norm_topk_prob = bool(
-        getattr(
-            router,
-            "norm_topk_prob",
-            getattr(
-                block,
-                "norm_topk_prob",
-                getattr(config, "norm_topk_prob", False),
-            ),
-        )
-    )
+    model_type = str(getattr(config, "model_type", "") or "").lower()
+    arch_hint = f"{model_type} {block_name} {router_name}"
+
+    norm_topk_prob: bool | None = None
+    for obj in (router, block, config):
+        if obj is None:
+            continue
+        val = getattr(obj, "norm_topk_prob", None)
+        if isinstance(val, bool):
+            norm_topk_prob = val
+            break
+        val_norm = getattr(obj, "moe_normalize_expert_weights", None)
+        if isinstance(val_norm, bool):
+            norm_topk_prob = val_norm
+            break
+        if isinstance(val_norm, (int, float)) and val_norm != 0:
+            norm_topk_prob = True
+            break
+    if norm_topk_prob is None:
+        known_renorm = ("mixtral", "granitemoe", "granite_moe", "granitemoehybrid", "arctic", "dbrx")
+        norm_topk_prob = any(tag in arch_hint for tag in known_renorm)
+
+    scoring_func: str | None = None
+    for obj in (router, block, config):
+        if obj is None:
+            continue
+        sf = getattr(obj, "scoring_func", None)
+        if isinstance(sf, str) and sf.strip():
+            scoring_func = sf.strip().lower()
+            break
+    if scoring_func is None:
+        has_bias = getattr(router, "e_score_correction_bias", None) is not None
+        known_sigmoid = ("deepseek_v3", "deepseekv3", "glm4_moe", "glm4moe", "llama4")
+        if has_bias or any(tag in arch_hint for tag in known_sigmoid):
+            scoring_func = "sigmoid"
+        else:
+            scoring_func = "softmax"
+
+    routed_scaling_factor = 1.0
+    for obj in (router, block, config):
+        if obj is None:
+            continue
+        rsf = getattr(obj, "routed_scaling_factor", None)
+        if isinstance(rsf, (int, float)) and not isinstance(rsf, bool) and math.isfinite(rsf) and rsf > 0:
+            routed_scaling_factor = float(rsf)
+            break
+
+    n_group = 1
+    for obj in (router, block, config):
+        if obj is None:
+            continue
+        ng = getattr(obj, "n_group", None)
+        if isinstance(ng, int) and not isinstance(ng, bool) and ng > 0:
+            n_group = ng
+            break
+
+    topk_group = 1
+    for obj in (router, block, config):
+        if obj is None:
+            continue
+        tg = getattr(obj, "topk_group", None)
+        if isinstance(tg, int) and not isinstance(tg, bool) and tg > 0:
+            topk_group = tg
+            break
 
     shared_expert = (
         getattr(block, "shared_expert", None)
@@ -244,6 +307,10 @@ def find_moe_spec(layer: nn.Module, layer_idx: int, config: Any | None = None) -
         n_experts=n_experts,
         top_k=top_k,
         norm_topk_prob=norm_topk_prob,
+        scoring_func=scoring_func,
+        routed_scaling_factor=routed_scaling_factor,
+        n_group=n_group,
+        topk_group=topk_group,
         shared_expert=shared_expert,
     )
 
@@ -298,6 +365,10 @@ class TransformerHookBank:
             self.n_experts: int = first_spec.n_experts
             self.moe_top_k: int = first_spec.top_k
             self.norm_topk_prob: bool = first_spec.norm_topk_prob
+            self.scoring_func: str = first_spec.scoring_func
+            self.routed_scaling_factor: float = first_spec.routed_scaling_factor
+            self.n_group: int = first_spec.n_group
+            self.topk_group: int = first_spec.topk_group
             self.has_shared_expert: bool = any(
                 s.shared_expert is not None for s in self.moe_specs.values()
             )
@@ -305,6 +376,10 @@ class TransformerHookBank:
             self.n_experts = 0
             self.moe_top_k = 0
             self.norm_topk_prob = False
+            self.scoring_func = "softmax"
+            self.routed_scaling_factor = 1.0
+            self.n_group = 1
+            self.topk_group = 1
             self.has_shared_expert = False
 
         self._handles: list[torch.utils.hooks.RemovableHandle] = []
@@ -329,7 +404,14 @@ class TransformerHookBank:
 
         self.final_norm: nn.Module | None = find_final_norm(model)
         self.lm_head: nn.Module | None = find_lm_head(model)
+        self.has_final_norm: bool = self.final_norm is not None
         self.has_logit_lens: bool = self.lm_head is not None
+        if self.lm_head is not None and self.final_norm is None:
+            logger.warning(
+                "Final normalization module not found on %s; Logit Lens will project "
+                "unnormalized residual states into lm_head.",
+                type(model).__name__,
+            )
 
         self.hidden_dim = self._infer_hidden_dim()
         self.mlp_dim = self._infer_mlp_dim()
@@ -421,15 +503,24 @@ class TransformerHookBank:
                                         continue
                                     last_d = elem.shape[-1] if elem.ndim >= 1 else 0
                                     if elem.dtype in (torch.int64, torch.int32, torch.int16, torch.uint8):
-                                        if indices_t is None and last_d == k:
+                                        # Require ndim >= 2 so 1D dispatch/sort-index tuples (e.g. GraniteMoeTopKGating)
+                                        # on single-token decode are not misidentified as [T, K] expert indices.
+                                        if indices_t is None and elem.ndim >= 2 and last_d == k:
                                             indices_t = _last_token_slice(elem, k)
-                                    elif logits_t is None and last_d == n_exp:
+                                    elif elem.is_floating_point() and logits_t is None and last_d == n_exp:
                                         logits_t = _last_token_slice(elem, n_exp)
-                                    elif weights_t is None and last_d == k:
+                                    elif elem.is_floating_point() and weights_t is None and elem.ndim >= 2 and last_d == k:
                                         weights_t = _last_token_slice(elem, k)
 
                                 # Fallback when n_exp == k
-                                if logits_t is None and len(output) >= 1 and isinstance(output[0], torch.Tensor):
+                                if (
+                                    logits_t is None
+                                    and len(output) >= 1
+                                    and isinstance(output[0], torch.Tensor)
+                                    and output[0].is_floating_point()
+                                    and output[0].ndim >= 1
+                                    and output[0].shape[-1] == n_exp
+                                ):
                                     logits_t = _last_token_slice(output[0], n_exp)
 
                                 self._router_logits_buf[layer_idx] = logits_t
@@ -518,9 +609,15 @@ class TransformerHookBank:
             raise RuntimeError("MoE model detected, but no router activations were captured during forward.")
 
         moe_mask = torch.tensor(moe_mask_list, dtype=torch.bool, device=target_dev)  # [L]
+        moe_mask_f = moe_mask.unsqueeze(-1).float()  # [L, 1]
         logits = torch.stack(logits_list, dim=0)  # [L, E] float32
-        probs = torch.softmax(logits, dim=-1)     # [L, E] float32
-        probs = probs * moe_mask.unsqueeze(-1).float()
+
+        if self.scoring_func == "sigmoid":
+            scores = torch.sigmoid(logits) * moe_mask_f  # [L, E] in [0, 1]
+            probs = (scores / scores.sum(dim=-1, keepdim=True).clamp_min(1e-9)) * moe_mask_f
+        else:
+            probs = torch.softmax(logits, dim=-1) * moe_mask_f  # [L, E] float32
+            scores = probs
 
         router_u8_gpu = torch.clamp(torch.round(probs * 255.0), 0, 255).to(torch.uint8)
 
@@ -540,13 +637,45 @@ class TransformerHookBank:
                 for i in range(n_layers)
             ]
             topk_indices = torch.stack(idx_list, dim=0)  # [L, K]
-            topk_weights = torch.stack(w_list, dim=0)    # [L, K]
+            topk_weights = torch.stack(w_list, dim=0) * moe_mask_f  # [L, K]
+        elif self.scoring_func == "sigmoid":
+            scores_for_choice = scores.clone()
+            for i in range(n_layers):
+                if not moe_mask_list[i] or i not in self.moe_specs:
+                    continue
+                bias = getattr(self.moe_specs[i].router, "e_score_correction_bias", None)
+                if isinstance(bias, torch.Tensor) and bias.numel() == n_exp:
+                    scores_for_choice[i] = scores_for_choice[i] + bias.detach().to(
+                        target_dev, dtype=torch.float32
+                    ).reshape(n_exp)
+
+            if self.n_group > 1 and self.topk_group < self.n_group and n_exp % self.n_group == 0:
+                group_size = n_exp // self.n_group
+                grouped = scores_for_choice.view(n_layers, self.n_group, group_size)
+                k_grp = min(2, group_size)
+                group_scores = grouped.topk(k=k_grp, dim=-1).values.sum(dim=-1)  # [L, n_group]
+                group_idx = torch.topk(group_scores, k=self.topk_group, dim=-1, sorted=False).indices
+                group_mask = torch.zeros((n_layers, self.n_group), dtype=torch.bool, device=target_dev)
+                group_mask.scatter_(1, group_idx, True)
+                score_mask = group_mask.unsqueeze(-1).expand(-1, -1, group_size).reshape(n_layers, n_exp)
+                scores_for_choice = scores_for_choice.masked_fill(~score_mask, float("-inf"))
+
+            topk_indices = torch.topk(scores_for_choice, k=top_k, dim=-1).indices
+            topk_weights = torch.gather(scores, 1, topk_indices)
+            if self.norm_topk_prob:
+                denom = topk_weights.sum(dim=-1, keepdim=True).clamp_min(1e-9)
+                topk_weights = topk_weights / denom
+            if self.routed_scaling_factor != 1.0:
+                topk_weights = topk_weights * float(self.routed_scaling_factor)
+            topk_weights = topk_weights * moe_mask_f
         else:
             topk_weights, topk_indices = torch.topk(probs, k=top_k, dim=-1)
             if self.norm_topk_prob:
                 denom = topk_weights.sum(dim=-1, keepdim=True).clamp_min(1e-9)
                 topk_weights = topk_weights / denom
-            topk_weights = topk_weights * moe_mask.unsqueeze(-1).float()
+            if self.routed_scaling_factor != 1.0:
+                topk_weights = topk_weights * float(self.routed_scaling_factor)
+            topk_weights = topk_weights * moe_mask_f
 
         # Sort each layer's Top-K experts descending by weight so rank 0 is always dominant
         order = torch.argsort(topk_weights, dim=-1, descending=True)
@@ -602,9 +731,10 @@ class TransformerHookBank:
         hot_vals_cpu = hot_vals.cpu().tolist()
         hot_idx_cpu = hot_flat_idx.cpu().tolist()
 
-        active_layer_count = max(1, len(self.moe_layers))
-        mean_entropy = sum(ent_cpu[i] for i in self.moe_layers) / active_layer_count
-        mean_turnover = sum(turn_cpu[i] for i in self.moe_layers) / active_layer_count
+        active_layers = [i for i, m in enumerate(moe_mask_list) if m]
+        active_layer_count = max(1, len(active_layers))
+        mean_entropy = sum(ent_cpu[i] for i in active_layers) / active_layer_count
+        mean_turnover = sum(turn_cpu[i] for i in active_layers) / active_layer_count
 
         hot_experts = []
         for fi, cnt in zip(hot_idx_cpu, hot_vals_cpu):
@@ -624,8 +754,14 @@ class TransformerHookBank:
         moe_meta: dict[str, Any] = {
             "n_experts": n_exp,
             "top_k": top_k,
-            "topk_indices": [[int(e) for e in row] for row in topk_idx_cpu],
-            "topk_weights": [[round(float(w), 4) for w in row] for row in topk_w_cpu],
+            "topk_indices": [
+                [int(e) for e in topk_idx_cpu[i]] if moe_mask_list[i] else []
+                for i in range(n_layers)
+            ],
+            "topk_weights": [
+                [round(float(w), 4) for w in topk_w_cpu[i]] if moe_mask_list[i] else []
+                for i in range(n_layers)
+            ],
             "layer_entropy": [round(float(x), 4) for x in ent_cpu],
             "layer_turnover": [round(float(x), 4) for x in turn_cpu],
             "mean_entropy": round(float(mean_entropy), 4),
@@ -634,6 +770,8 @@ class TransformerHookBank:
             "session_tokens": self._moe_steps,
             "has_shared_expert": self.has_shared_expert,
             "moe_layers": self.moe_layers,
+            "scoring_func": self.scoring_func,
+            "routed_scaling_factor": round(float(self.routed_scaling_factor), 4),
         }
         if shared_norms_cpu is not None:
             moe_meta["shared_expert_norms"] = shared_norms_cpu
@@ -645,6 +783,7 @@ class TransformerHookBank:
         self,
         top_k: int = 5,
         chunk_size: int = 16,
+        final_logits: torch.Tensor | None = None,
     ) -> dict[str, Any] | None:
         """Project each layer's captured residual stream through final norm + lm_head.
 
@@ -663,6 +802,14 @@ class TransformerHookBank:
         cfg = getattr(self.model, "config", None)
         logits_scaling = getattr(cfg, "logits_scaling", None)
         softcap = getattr(cfg, "final_logit_softcapping", None)
+
+        fl_tensor: torch.Tensor | None = None
+        if final_logits is not None:
+            fl_tensor = final_logits.detach().float()
+            if fl_tensor.ndim == 1:
+                fl_tensor = fl_tensor.unsqueeze(0)
+            else:
+                fl_tensor = fl_tensor.reshape(-1, fl_tensor.shape[-1])[-1:]
 
         chunks: list[tuple[int, int]] = [
             (start, min(start + chunk_size, n_layers))
@@ -685,22 +832,37 @@ class TransformerHookBank:
         # Iterate from last chunk to first so layer L-1 defines p_final & target_id
         for c_idx in range(n_chunks - 1, -1, -1):
             start, end = chunks[c_idx]
-            h = res_stack[start:end]
-            if self.final_norm is not None:
-                h = _align_for_module(h, self.final_norm)
-                h = self.final_norm(h)
-            h = _align_for_module(h, self.lm_head)
-            logits = self.lm_head(h).float()  # [C, V]
-
-            if isinstance(logits_scaling, (int, float)) and logits_scaling not in (0, 1, 1.0):
-                logits = logits / float(logits_scaling)
-            if isinstance(softcap, (int, float)) and softcap > 0:
-                logits = torch.tanh(logits / float(softcap)) * float(softcap)
+            if fl_tensor is not None and end == n_layers:
+                if end - start == 1:
+                    logits = fl_tensor
+                else:
+                    h = res_stack[start : end - 1]
+                    if self.final_norm is not None:
+                        h = _align_for_module(h, self.final_norm)
+                        h = self.final_norm(h)
+                    h = _align_for_module(h, self.lm_head)
+                    proj_logits = self.lm_head(h).float()
+                    if isinstance(logits_scaling, (int, float)) and logits_scaling not in (0, 1, 1.0):
+                        proj_logits = proj_logits / float(logits_scaling)
+                    if isinstance(softcap, (int, float)) and softcap > 0:
+                        proj_logits = torch.tanh(proj_logits / float(softcap)) * float(softcap)
+                    logits = torch.cat([proj_logits, fl_tensor.to(proj_logits.device)], dim=0)
+            else:
+                h = res_stack[start:end]
+                if self.final_norm is not None:
+                    h = _align_for_module(h, self.final_norm)
+                    h = self.final_norm(h)
+                h = _align_for_module(h, self.lm_head)
+                logits = self.lm_head(h).float()  # [C, V]
+                if isinstance(logits_scaling, (int, float)) and logits_scaling not in (0, 1, 1.0):
+                    logits = logits / float(logits_scaling)
+                if isinstance(softcap, (int, float)) and softcap > 0:
+                    logits = torch.tanh(logits / float(softcap)) * float(softcap)
 
             vocab_size = int(logits.shape[-1])
             k = min(max(1, top_k), vocab_size)
             log_probs = torch.log_softmax(logits, dim=-1)
-            probs = log_probs.exp()
+            probs = torch.softmax(logits, dim=-1)
 
             tk_probs, tk_ids = torch.topk(probs, k=k, dim=-1)
 
@@ -709,6 +871,10 @@ class TransformerHookBank:
                 log_p_final = log_probs[-1]
                 target_id_tensor = tk_ids[-1, 0]
                 max_ent = math.log(max(2, vocab_size))
+            elif p_final.device != logits.device:
+                p_final = p_final.to(logits.device)
+                log_p_final = log_p_final.to(logits.device)
+                target_id_tensor = target_id_tensor.to(logits.device)
 
             safe_log_p = log_probs.clamp_min(-100.0)
             ent = -(probs * safe_log_p).sum(dim=-1) / max_ent
@@ -728,12 +894,17 @@ class TransformerHookBank:
             target_rank_chunks[c_idx] = t_rank
             kl_chunks[c_idx] = kl
 
-        topk_ids_all = torch.cat([c for c in topk_ids_chunks if c is not None], dim=0)
-        topk_probs_all = torch.cat([c for c in topk_probs_chunks if c is not None], dim=0)
-        entropy_all = torch.cat([c for c in entropy_chunks if c is not None], dim=0)
-        target_prob_all = torch.cat([c for c in target_prob_chunks if c is not None], dim=0)
-        target_rank_all = torch.cat([c for c in target_rank_chunks if c is not None], dim=0)
-        kl_all = torch.cat([c for c in kl_chunks if c is not None], dim=0)
+        def _cat_aligned(parts: list[torch.Tensor | None]) -> torch.Tensor:
+            valid = [c for c in parts if c is not None]
+            dev = valid[0].device
+            return torch.cat([c if c.device == dev else c.to(dev) for c in valid], dim=0)
+
+        topk_ids_all = _cat_aligned(topk_ids_chunks)
+        topk_probs_all = _cat_aligned(topk_probs_chunks)
+        entropy_all = _cat_aligned(entropy_chunks)
+        target_prob_all = _cat_aligned(target_prob_chunks)
+        target_rank_all = _cat_aligned(target_rank_chunks)
+        kl_all = _cat_aligned(kl_chunks)
 
         # Batched GPU -> CPU transfer
         topk_ids_cpu = topk_ids_all.cpu().tolist()
@@ -754,6 +925,7 @@ class TransformerHookBank:
         return {
             "target_id": target_id,
             "crystallize_layer": crystallize_layer,
+            "has_final_norm": self.final_norm is not None,
             "topk_ids": [[int(tid) for tid in row] for row in topk_ids_cpu],
             "topk_probs": [[round(float(p), 4) for p in row] for row in topk_probs_cpu],
             "target_probs": [round(float(p), 4) for p in target_prob_cpu],
@@ -770,10 +942,11 @@ class TransformerHookBank:
         top_k: int = 12,
         logit_lens: bool = False,
         lens_top_k: int = 5,
+        final_logits: torch.Tensor | None = None,
     ) -> CollectedActivations:
         """Stack captured GPU slices, normalize, quantize to uint8, and transfer once."""
         # When viewing MoE experts or Logit Lens in the UI, keep residual stream flowing cleanly in neurons_u8
-        effective_source = "residual" if source in ("experts", "logit_lens") else source
+        effective_source = "mlp" if source == "mlp" else "residual"
         buf = self._mlp_buf if effective_source == "mlp" else self._res_buf
         if any(t is None for t in buf):
             missing = [i for i, t in enumerate(buf) if t is None]
@@ -866,13 +1039,16 @@ class TransformerHookBank:
 
         logit_lens_meta: dict[str, Any] | None = None
         if logit_lens and self.has_logit_lens:
-            logit_lens_meta = self._collect_logit_lens_gpu(top_k=lens_top_k)
+            logit_lens_meta = self._collect_logit_lens_gpu(
+                top_k=lens_top_k,
+                final_logits=final_logits,
+            )
 
         return CollectedActivations(
             neurons_u8=neurons_u8,
             layer_stats=layer_stats,
             top_neurons=top_neurons,
-            source=source,
+            source=effective_source,
             norm_mode=norm_mode,
             router_u8=router_u8,
             moe=moe_meta,
