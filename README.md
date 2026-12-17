@@ -21,6 +21,19 @@ Watch live **MoE Expert Routing Matrices (`48L × 128E` Top-8)**, **3D MoE Exper
 
 ---
 
+## User Manual
+
+For a complete, illustrated guide to every UI control, mouse gesture, keyboard shortcut, and interpretability metric across both MoE and Dense modes, see the **[Neural Scope User Manual](docs/README.md)**:
+
+- **[Observatory Overview & Transport Controls](docs/README.md)** — Full UI anatomy, Top Telemetry Bar, Prompt & Transport controls, Timeline Scrubber, and Keyboard Shortcuts
+- **[MoE Expert Routing & 3D Expert Stack](docs/moe-routing.md)** — 2D Routing Matrix, Session Heatmap, 3D Expert Stack, Click-to-Pin filtering, Router Entropy & Turnover
+- **[WebGL2 Neuron Activation Matrix](docs/neuron-matrix.md)** — `MLP SwiGLU` / `MoE MLP` & `Residual`, 2D & 3D Stack, `Delta Z` vs. `Raw`, `Gain` / `Gate` / `Trail`, Colormaps
+- **[Live Logit Lens](docs/logit-lens.md)** — `Layer Cascade`, `Token × Layer` Matrix, `Prob + Lock` / `Entropy H` / `KL → Final`, Crystallization Layer (`★ Lock`)
+- **[Live Attention Arcs](docs/attention-arcs.md)** — Head Sharpness Strip, `Hide BOS / Start Sink`, `Min W`, Span Color Coding, Interactive Token Rail
+- **[Right Inspector Column & Practical Workflows](docs/inspector-and-workflows.md)** — `LIVE OUTPUT`, `NEXT-TOKEN PROBS`, `TOP FIRING NEURONS`, `MOE TELEMETRY`, and 5 step-by-step workflows
+
+---
+
 ## Tested Models & Hardware Profiles
 
 | Model | Architecture | Dimensions | Recommended Command | Approx. Footprint |
