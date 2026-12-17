@@ -7,6 +7,7 @@
  *   [8..)   UTF-8 JSON header
  *   [...]   uint8[] neurons   [n_layers, n_neurons]
  *   [...]   uint8[] attention [n_layers, n_heads, attn_len]
+ *   [...]   uint8[] router    [n_layers, n_experts] (optional, MoE models)
  */
 
 const MAGIC = 0x5043534e;
@@ -29,8 +30,13 @@ export function decodeBinaryFrame(buffer) {
 
   const neuronBytes = meta.neuron_bytes || 0;
   const attnBytes = meta.attn_bytes || 0;
+  const routerBytes = meta.router_bytes || 0;
   const neurons = new Uint8Array(buffer, headerEnd, neuronBytes);
   const attention = new Uint8Array(buffer, headerEnd + neuronBytes, attnBytes);
+  const router =
+    routerBytes > 0
+      ? new Uint8Array(buffer, headerEnd + neuronBytes + attnBytes, routerBytes)
+      : null;
 
-  return { meta, neurons, attention };
+  return { meta, neurons, attention, router };
 }

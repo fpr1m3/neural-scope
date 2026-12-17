@@ -461,27 +461,47 @@ html, body {
 .layer-rail {
   width: 52px;
   flex-shrink: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--border);
   background: #090d14;
   user-select: none;
+  overflow: hidden;
+}
+
+.layer-rail.moe-aligned {
+  padding-top: 18px;
+  padding-bottom: 28px;
 }
 
 .layer-row-bar {
-  flex: 1;
+  flex: 1 1 0;
+  min-height: 0;
   display: flex;
   align-items: center;
   gap: 3px;
-  padding: 0 4px;
+  padding: 0 3px;
   cursor: pointer;
   position: relative;
   border: none;
   background: transparent;
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 8.5px;
+  font-size: 8px;
+  line-height: 1;
   text-align: left;
+  overflow: hidden;
+}
+
+.layer-rail.dense-layers .layer-row-bar {
+  font-size: 7.5px;
+}
+
+.layer-row-bar > span:first-child {
+  width: 14px;
+  flex-shrink: 0;
+  text-align: right;
 }
 
 .layer-row-bar:hover {
@@ -490,12 +510,13 @@ html, body {
 }
 
 .layer-row-bar.selected {
-  background: rgba(56, 232, 255, 0.18);
+  background: rgba(56, 232, 255, 0.22);
   color: var(--cyan);
 }
 
 .layer-energy-fill {
-  height: 62%;
+  height: 68%;
+  min-height: 2px;
   border-radius: 1.5px;
   background: linear-gradient(90deg, rgba(56, 232, 255, 0.45), rgba(255, 190, 60, 0.9));
   transition: width 0.08s linear;
@@ -855,6 +876,156 @@ html, body {
   background: rgba(168, 132, 255, 0.08);
   border-color: rgba(168, 132, 255, 0.25);
   color: #b79eff;
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* MoE Canvas & Telemetry */
+#moe-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: crosshair;
+}
+
+.layer-energy-fill.moe-fill {
+  background: linear-gradient(90deg, rgba(168, 132, 255, 0.55), rgba(255, 190, 60, 0.95));
+}
+
+.moe-telemetry-box {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(10, 14, 22, 0.72);
+  flex-shrink: 0;
+}
+
+.moe-gauge {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.moe-gauge-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-dim);
+}
+
+.moe-gauge-head strong {
+  font-size: 11px;
+  color: var(--text);
+}
+
+.moe-gauge-track {
+  height: 5px;
+  border-radius: 3px;
+  background: #141c2c;
+  overflow: hidden;
+}
+
+.moe-gauge-fill {
+  height: 100%;
+  border-radius: 3px;
+  transition: width 0.1s linear;
+}
+
+.moe-gauge-fill.entropy {
+  background: linear-gradient(90deg, var(--cyan), var(--violet));
+}
+
+.moe-gauge-fill.turnover {
+  background: linear-gradient(90deg, var(--emerald), var(--amber));
+}
+
+.pinned-expert-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 9px;
+  background: rgba(255, 224, 96, 0.12);
+  border-bottom: 1px solid rgba(255, 224, 96, 0.42);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: #ffe66d;
+  flex-shrink: 0;
+}
+
+.expert-row {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr) 74px;
+  align-items: center;
+  gap: 6px;
+  padding: 3.5px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: #090d15;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.expert-row:hover {
+  border-color: var(--amber);
+  background: rgba(255, 190, 60, 0.08);
+}
+
+.expert-row.pinned {
+  border-color: #ffe66d;
+  background: rgba(255, 224, 96, 0.14);
+}
+
+.expert-bar-bg {
+  height: 6px;
+  border-radius: 3px;
+  background: #131b2b;
+  overflow: hidden;
+}
+
+.expert-bar-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--cyan), var(--amber));
+}
+
+.expert-val {
+  text-align: right;
+  color: var(--amber);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Highlight tokens routed through pinned Expert (L, E) */
+.tx-tok.tx-think {
+  color: #b7a3f5;
+  font-style: italic;
+}
+
+.tx-tok.tx-expert-hit {
+  background: rgba(255, 214, 70, 0.28);
+  box-shadow: inset 0 -1.5px 0 #ffe66d;
+  color: #fff8d6;
+}
+
+.tx-tok.tx-expert-hit.active {
+  background: rgba(56, 232, 255, 0.42);
+  box-shadow: 0 0 0 1px #ffe66d;
+}
+
+.tok-chip.tok-expert-hit {
+  border-color: #ffe66d;
+  background: rgba(255, 214, 70, 0.22);
+  box-shadow: 0 0 10px rgba(255, 214, 70, 0.35), inset 0 -2px 0 rgba(255, 190, 60, var(--attn));
 }
 
 @media (max-width: 1100px) {

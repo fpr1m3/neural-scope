@@ -32,10 +32,18 @@ export class AttentionArcRenderer {
     this._tokenEls = [];
     this._weights = new Float32Array(0);
     this._headSharpness = new Float32Array(0);
+    this._highlightedTokens = new Set();
 
     this.tokenRail.addEventListener("scroll", () => this.renderArcs());
     window.addEventListener("resize", () => this.resize());
     this.resize();
+  }
+
+  setHighlightedTokens(tokenIndices) {
+    this._highlightedTokens = new Set(tokenIndices || []);
+    for (let i = 0; i < this._tokenEls.length; i++) {
+      this._tokenEls[i].classList.toggle("tok-expert-hit", this._highlightedTokens.has(i));
+    }
   }
 
   resize() {
@@ -278,6 +286,7 @@ export class AttentionArcRenderer {
       const isFuture = i > activeIdx;
       el.classList.toggle("tok-active", isActive);
       el.classList.toggle("tok-future", isFuture);
+      el.classList.toggle("tok-expert-hit", this._highlightedTokens.has(i));
 
       const s = i - offset;
       const w = s >= 0 && s < this._weights.length && !isFuture ? this._weights[s] : 0;

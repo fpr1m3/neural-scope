@@ -162,7 +162,7 @@ def _pack_attentions(attentions: tuple[Any, ...], max_attn_tokens: int) -> tuple
 
 
 class PyTorchInferenceEngine:
-    """Real PyTorch + Transformers engine streaming activations and attention arcs."""
+    """Real PyTorch + Transformers engine streaming dense/MoE activations and attention arcs."""
 
     def __init__(
         self,
@@ -173,7 +173,10 @@ class PyTorchInferenceEngine:
         model: Any | None = None,
         tokenizer: Any | None = None,
     ) -> None:
+        import inspect
+
         import torch
+        import transformers
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
         from neural_scope.hooks import TransformerHookBank
@@ -205,11 +208,14 @@ class PyTorchInferenceEngine:
                 )
                 load_kwargs["device_map"] = "auto"
             else:
-                load_kwargs["torch_dtype"] = self.dtype
+                major_ver = int(transformers.__version__.split(".", 1)[0])
+                dtype_key = "dtype" if major_ver >= 5 else "torch_dtype"
+                load_kwargs[dtype_key] = self.dtype
 
+            quant_tag = "4-bit NF4" if self.load_in_4bit else str(self.dtype).replace("torch.", "")
             print(
                 f"[neural-scope] Loading model {model_id} on {self.device} "
-                f"({str(self.dtype).replace('torch.', '')}, eager attention)..."
+                f"({quant_tag}, eager attention)..."
             )
             self.model = AutoModelForCausalLM.from_pretrained(model_id, **load_kwargs)
             if not self.load_in_4bit:
@@ -218,7 +224,13 @@ class PyTorchInferenceEngine:
         self.model.eval()
         self.hooks = TransformerHookBank(self.model)
 
-        import inspect
+        # Resolve exact input embedding device (safe for device_map="auto" on 4-bit models)
+        try:
+            emb = self.model.get_input_embeddings()
+            self._input_device = emb.weight.device if emb is not None else torch.device(self.device)
+        except Exception:
+            self._input_device = torch.device(self.device)
+
         fwd_params = inspect.signature(self.model.forward).parameters
         self._kv_arg_name = "cache" if "cache" in fwd_params else "past_key_values"
 
@@ -231,18 +243,32 @@ class PyTorchInferenceEngine:
         self.vocab_size = int(getattr(cfg, "vocab_size", 0))
         self.has_chat_template = bool(getattr(self.tokenizer, "chat_template", None))
 
-        print(
-            f"[neural-scope] Ready: {self.n_layers}L | {self.mlp_dim} MLP neurons/layer "
-            f"({self.n_layers * self.mlp_dim:,} total) | {self.hidden_dim} hidden | "
-            f"{self.n_heads}Q/{self.n_kv_heads}KV heads on {self.device.upper()}"
-        )
+        self.is_moe = self.hooks.is_moe
+        self.n_experts = self.hooks.n_experts
+        self.moe_top_k = self.hooks.moe_top_k
+        self.has_shared_expert = self.hooks.has_shared_expert
+        self.moe_layers = self.hooks.moe_layers
+
+        if self.is_moe:
+            shared_str = " + shared" if self.has_shared_expert else ""
+            print(
+                f"[neural-scope] Ready (MoE): {self.n_layers}L | "
+                f"{self.n_experts} experts (Top-{self.moe_top_k}{shared_str}) | "
+                f"{self.hidden_dim} hidden | {self.n_heads}Q/{self.n_kv_heads}KV heads on {self.device.upper()}"
+            )
+        else:
+            print(
+                f"[neural-scope] Ready (Dense): {self.n_layers}L | {self.mlp_dim} MLP neurons/layer "
+                f"({self.n_layers * self.mlp_dim:,} total) | {self.hidden_dim} hidden | "
+                f"{self.n_heads}Q/{self.n_kv_heads}KV heads on {self.device.upper()}"
+            )
 
     def info(self) -> dict[str, Any]:
         return {
             "mode": "pytorch",
             "model_id": self.model_id,
             "device": self.device,
-            "dtype": str(self.dtype).replace("torch.", ""),
+            "dtype": "nf4-4bit" if self.load_in_4bit else str(self.dtype).replace("torch.", ""),
             "n_layers": self.n_layers,
             "mlp_dim": self.mlp_dim,
             "hidden_dim": self.hidden_dim,
@@ -250,6 +276,11 @@ class PyTorchInferenceEngine:
             "n_kv_heads": self.n_kv_heads,
             "total_mlp_neurons": self.n_layers * self.mlp_dim,
             "has_chat_template": self.has_chat_template,
+            "is_moe": self.is_moe,
+            "n_experts": self.n_experts,
+            "moe_top_k": self.moe_top_k,
+            "has_shared_expert": self.has_shared_expert,
+            "moe_layers": self.moe_layers,
         }
 
     def _encode_prompt(self, cfg: GenerationConfig) -> list[int]:
@@ -298,7 +329,7 @@ class PyTorchInferenceEngine:
         def _prefill_step():
             t0 = time.perf_counter()
             self.hooks.clear_step()
-            input_ids = torch.tensor([prompt_ids], dtype=torch.long, device=self.device)
+            input_ids = torch.tensor([prompt_ids], dtype=torch.long, device=self._input_device)
             with torch.inference_mode():
                 outputs = self.model(
                     input_ids=input_ids,
@@ -316,34 +347,42 @@ class PyTorchInferenceEngine:
                     cfg.top_k,
                     cfg.repetition_penalty,
                 )
+                past_kv_out = outputs.past_key_values
+                del outputs
+            self.hooks.clear_step()
             dt_ms = (time.perf_counter() - t0) * 1000.0
             for item in top5:
                 item["text"] = self._decode_token(item["id"])
-            return outputs.past_key_values, collected, attn_u8, attn_offset, next_id, top5, dt_ms
+            return past_kv_out, collected, attn_u8, attn_offset, next_id, top5, dt_ms
 
         past_kv, collected, attn_u8, attn_offset, next_id, top5, dt_ms = await asyncio.to_thread(_prefill_step)
 
+        prefill_meta: dict[str, Any] = {
+            "type": "frame",
+            "step": 0,
+            "token_index": len(prompt_ids) - 1,
+            "token_id": prompt_ids[-1],
+            "token_text": prompt_tokens[-1],
+            "is_prompt": True,
+            "seq_len": len(prompt_ids),
+            "attn_offset": attn_offset,
+            "step_ms": round(dt_ms, 2),
+            "tok_per_sec": round(1000.0 / max(dt_ms, 0.1), 1),
+            "source": collected.source,
+            "norm_mode": collected.norm_mode,
+            "layer_stats": collected.layer_stats,
+            "top_neurons": collected.top_neurons,
+            "top_logits": top5,
+        }
+        if collected.moe is not None:
+            prefill_meta["moe"] = collected.moe
+
         # Emit prefill boundary frame (last prompt token predicting first generated token)
         yield ActivationFrame(
-            meta={
-                "type": "frame",
-                "step": 0,
-                "token_index": len(prompt_ids) - 1,
-                "token_id": prompt_ids[-1],
-                "token_text": prompt_tokens[-1],
-                "is_prompt": True,
-                "seq_len": len(prompt_ids),
-                "attn_offset": attn_offset,
-                "step_ms": round(dt_ms, 2),
-                "tok_per_sec": round(1000.0 / max(dt_ms, 0.1), 1),
-                "source": collected.source,
-                "norm_mode": collected.norm_mode,
-                "layer_stats": collected.layer_stats,
-                "top_neurons": collected.top_neurons,
-                "top_logits": top5,
-            },
+            meta=prefill_meta,
             neurons_u8=collected.neurons_u8,
             attention_u8=attn_u8,
+            router_u8=collected.router_u8,
         )
 
         eos_ids = set()
@@ -362,7 +401,7 @@ class PyTorchInferenceEngine:
         def _decode_step(cur_token_id: int, kv_cache: Any):
             t0 = time.perf_counter()
             self.hooks.clear_step()
-            inp = torch.tensor([[cur_token_id]], dtype=torch.long, device=self.device)
+            inp = torch.tensor([[cur_token_id]], dtype=torch.long, device=self._input_device)
             with torch.inference_mode():
                 fwd_kwargs = {
                     "input_ids": inp,
@@ -382,10 +421,13 @@ class PyTorchInferenceEngine:
                     cfg.top_k,
                     cfg.repetition_penalty,
                 )
+                past_kv_s = outputs.past_key_values
+                del outputs
+            self.hooks.clear_step()
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             for item in top5_s:
                 item["text"] = self._decode_token(item["id"])
-            return outputs.past_key_values, collected_s, attn_s, offset_s, nxt_id, top5_s, elapsed_ms
+            return past_kv_s, collected_s, attn_s, offset_s, nxt_id, top5_s, elapsed_ms
 
         ema_tps = 0.0
         for step in range(1, cfg.max_new_tokens + 1):
@@ -414,26 +456,31 @@ class PyTorchInferenceEngine:
             inst_tps = 1000.0 / max(dt_ms, 0.1)
             ema_tps = inst_tps if ema_tps == 0.0 else (0.75 * ema_tps + 0.25 * inst_tps)
 
+            frame_meta: dict[str, Any] = {
+                "type": "frame",
+                "step": step,
+                "token_index": len(all_token_ids) - 1,
+                "token_id": cur_id,
+                "token_text": cur_text,
+                "is_prompt": False,
+                "seq_len": len(all_token_ids),
+                "attn_offset": attn_offset,
+                "step_ms": round(dt_ms, 2),
+                "tok_per_sec": round(ema_tps, 1),
+                "source": collected.source,
+                "norm_mode": collected.norm_mode,
+                "layer_stats": collected.layer_stats,
+                "top_neurons": collected.top_neurons,
+                "top_logits": top5,
+            }
+            if collected.moe is not None:
+                frame_meta["moe"] = collected.moe
+
             yield ActivationFrame(
-                meta={
-                    "type": "frame",
-                    "step": step,
-                    "token_index": len(all_token_ids) - 1,
-                    "token_id": cur_id,
-                    "token_text": cur_text,
-                    "is_prompt": False,
-                    "seq_len": len(all_token_ids),
-                    "attn_offset": attn_offset,
-                    "step_ms": round(dt_ms, 2),
-                    "tok_per_sec": round(ema_tps, 1),
-                    "source": collected.source,
-                    "norm_mode": collected.norm_mode,
-                    "layer_stats": collected.layer_stats,
-                    "top_neurons": collected.top_neurons,
-                    "top_logits": top5,
-                },
+                meta=frame_meta,
                 neurons_u8=collected.neurons_u8,
                 attention_u8=attn_u8,
+                router_u8=collected.router_u8,
             )
 
             if controls.max_tps > 0:
@@ -443,10 +490,35 @@ class PyTorchInferenceEngine:
                     await asyncio.sleep(remaining)
 
             if next_id in eos_ids:
-                # Emit the final EOS token text cleanly? Usually stop right before EOS.
                 break
 
         yield {"type": "session_end", "total_tokens": len(all_token_ids)}
+
+
+class _ByteTokenizer:
+    """Minimal deterministic byte tokenizer for fast in-memory PyTorch tests."""
+
+    bos_token_id = 1
+    eos_token_id = 2
+    chat_template = None
+
+    def encode(self, text: str, add_special_tokens: bool = True) -> list[int]:
+        raw = [max(3, min(255, b)) for b in text.encode("utf-8")]
+        return ([1] + raw) if add_special_tokens else raw
+
+    def decode(self, ids: list[int], skip_special_tokens: bool = False) -> str:
+        out = []
+        for tid in ids:
+            if tid == 1:
+                if not skip_special_tokens:
+                    out.append("<bos>")
+            elif tid == 2:
+                if not skip_special_tokens:
+                    out.append("<eos>")
+            else:
+                ch = chr(tid) if 32 <= tid < 127 else f"\\x{tid:02x}"
+                out.append(ch)
+        return "".join(out)
 
 
 def build_tiny_qwen_model():
@@ -468,30 +540,38 @@ def build_tiny_qwen_model():
     torch.manual_seed(42)
     model = Qwen3ForCausalLM(cfg)
     model.eval()
+    return model, _ByteTokenizer()
 
-    class _ByteTokenizer:
-        bos_token_id = 1
-        eos_token_id = 2
-        chat_template = None
 
-        def encode(self, text: str, add_special_tokens: bool = True) -> list[int]:
-            raw = [max(3, min(255, b)) for b in text.encode("utf-8")]
-            return ([1] + raw) if add_special_tokens else raw
+def build_tiny_qwen3_moe_model(
+    n_layers: int = 6,
+    n_experts: int = 16,
+    top_k: int = 4,
+    decoder_sparse_step: int = 1,
+):
+    """Build a small real PyTorch Qwen3MoeForCausalLM (in memory) for fast MoE verification."""
+    import torch
+    from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
 
-        def decode(self, ids: list[int], skip_special_tokens: bool = False) -> str:
-            out = []
-            for tid in ids:
-                if tid == 1:
-                    if not skip_special_tokens:
-                        out.append("<bos>")
-                elif tid == 2:
-                    if not skip_special_tokens:
-                        out.append("<eos>")
-                else:
-                    ch = chr(tid) if 32 <= tid < 127 else f"\\x{tid:02x}"
-                    out.append(ch)
-            return "".join(out)
-
+    cfg = Qwen3MoeConfig(
+        vocab_size=256,
+        hidden_size=128,
+        intermediate_size=256,
+        moe_intermediate_size=96,
+        num_hidden_layers=n_layers,
+        num_attention_heads=8,
+        num_key_value_heads=4,
+        head_dim=16,
+        num_experts=n_experts,
+        num_experts_per_tok=top_k,
+        decoder_sparse_step=decoder_sparse_step,
+        norm_topk_prob=True,
+        max_position_embeddings=512,
+    )
+    cfg._attn_implementation = "eager"
+    torch.manual_seed(42)
+    model = Qwen3MoeForCausalLM(cfg)
+    model.eval()
     return model, _ByteTokenizer()
 
 
@@ -602,6 +682,11 @@ class DemoInferenceEngine:
             "n_kv_heads": 8,
             "total_mlp_neurons": self.n_layers * self.mlp_dim,
             "has_chat_template": True,
+            "is_moe": False,
+            "n_experts": 0,
+            "moe_top_k": 0,
+            "has_shared_expert": False,
+            "moe_layers": [],
         }
 
     def _pick_script(self, prompt: str) -> list[str]:
@@ -853,6 +938,401 @@ class DemoInferenceEngine:
                 },
                 neurons_u8=u8,
                 attention_u8=attn_u8,
+            )
+
+        yield {"type": "session_end", "total_tokens": len(tokens)}
+
+
+# ---------------------------------------------------------------------------
+# Realistic Qwen3-30B-A3B MoE Demo Engine (48L x 128E Top-8 x 32Q/4KV heads)
+# ---------------------------------------------------------------------------
+
+_DEMO_MOE_SCRIPTS: list[tuple[str, list[tuple[str, str]]]] = [
+    (
+        "think_code",
+        [
+            ("<think>", "think"), ("\n", "think"),
+            ("Let", "think"), ("'s", "think"), (" decompose", "think"), (" sparse", "think"),
+            (" Top", "think"), ("-8", "math"), (" routing", "think"), (" across", "think"),
+            (" 48", "math"), (" layers", "think"), (" and", "syntax"), (" 128", "math"),
+            (" experts", "think"), (".", "punct"),
+            (" Router", "think"), (" entropy", "think"), (" H", "math"), (" =", "math"),
+            (" -", "math"), ("Σ", "math"), (" p_i", "math"), (" log", "math"), ("(", "math"),
+            ("p_i", "math"), (")", "math"), (" /", "math"), (" log", "math"), ("(", "math"),
+            ("128", "math"), (")", "math"), (" tracks", "think"), (" specialization", "think"),
+            (" while", "syntax"), (" Jaccard", "think"), (" drift", "think"), (" captures", "think"),
+            (" regime", "think"), (" switches", "think"), (".", "punct"),
+            ("\n", "think"), ("</think>", "think"), ("\n\n", "punct"),
+            ("In", "syntax"), (" **", "punct"), ("Qwen3", "prose"), ("-30B", "math"),
+            ("-A3B", "math"), ("**", "punct"), (",", "punct"), (" each", "syntax"),
+            (" token", "prose"), (" activates", "prose"), (" only", "syntax"), (" 8", "math"),
+            (" of", "syntax"), (" 128", "math"), (" routed", "prose"), (" experts", "prose"),
+            (" per", "syntax"), (" layer", "prose"), (":", "punct"), ("\n\n", "punct"),
+            ("```", "code"), ("python", "code"), ("\n", "code"),
+            ("def", "code"), (" route_topk", "code"), ("(", "code"), ("logits", "code"),
+            (":", "code"), (" Tensor", "code"), (",", "code"), (" k", "code"), ("=", "code"),
+            ("8", "math"), ("):", "code"), ("\n", "code"),
+            ("    ", "code"), ("probs", "code"), (" =", "code"), (" softmax", "code"),
+            ("(", "code"), ("logits", "code"), (",", "code"), (" dim", "code"), ("=", "code"),
+            ("-1", "math"), (")", "code"), ("\n", "code"),
+            ("    ", "code"), ("w", "code"), (",", "code"), (" idx", "code"), (" =", "code"),
+            (" probs", "code"), (".", "code"), ("topk", "code"), ("(", "code"), ("k", "code"),
+            (")", "code"), ("\n", "code"),
+            ("    ", "code"), ("return", "code"), (" w", "code"), (" /", "math"),
+            (" w", "code"), (".", "code"), ("sum", "code"), ("(", "code"), ("-1", "math"),
+            (",", "code"), (" keepdim", "code"), ("=", "code"), ("True", "code"), (")", "code"),
+            (",", "code"), (" idx", "code"), ("\n", "code"),
+            ("```", "code"), ("\n\n", "punct"),
+            ("Watch", "prose"), (" the", "syntax"), (" 3D", "prose"), (" circuit", "prose"),
+            (" highways", "prose"), (" jump", "prose"), (" cleanly", "prose"), (" between", "syntax"),
+            (" reasoning", "think"), (",", "punct"), (" math", "math"), (",", "punct"),
+            (" Python", "code"), (" syntax", "code"), (",", "punct"), (" and", "syntax"),
+            (" natural", "prose"), (" prose", "prose"), (".", "punct"),
+        ],
+    ),
+    (
+        "math_proof",
+        [
+            ("<think>", "think"), ("\n", "think"),
+            ("We", "think"), (" need", "think"), (" active", "think"), (" FLOPs", "math"),
+            (" ratio", "think"), (" for", "syntax"), (" k", "math"), ("=", "math"),
+            ("8", "math"), (",", "punct"), (" E", "math"), ("=", "math"), ("128", "math"),
+            (",", "punct"), (" d", "math"), ("=", "math"), ("2048", "math"), (".", "punct"),
+            (" Per", "think"), (" expert", "think"), (" width", "think"), (" m", "math"),
+            (" =", "math"), (" 768", "math"), (",", "punct"), (" so", "syntax"),
+            (" active", "think"), (" MLP", "math"), (" width", "think"), (" =", "math"),
+            (" 8", "math"), (" ×", "math"), (" 768", "math"), (" =", "math"),
+            (" 6144", "math"), (".", "punct"),
+            ("\n", "think"), ("</think>", "think"), ("\n\n", "punct"),
+            ("Each", "prose"), (" layer", "prose"), (" executes", "prose"), (" only", "syntax"),
+            (" 6.25%", "math"), (" of", "syntax"), (" its", "syntax"), (" expert", "prose"),
+            (" weights", "prose"), (" (", "punct"), ("3.3B", "math"), (" active", "prose"),
+            (" of", "syntax"), (" 30.5B", "math"), (" total", "prose"), (")", "punct"),
+            (",", "punct"), (" letting", "prose"), (" specialist", "prose"), (" math", "math"),
+            (" and", "syntax"), (" reasoning", "think"), (" experts", "prose"),
+            (" crystallize", "prose"), (" deep", "prose"), (" in", "syntax"),
+            (" layers", "prose"), (" L18", "math"), ("–", "punct"), ("L42", "math"), (".", "punct"),
+        ],
+    ),
+    (
+        "prose_story",
+        [
+            ("Imagine", "prose"), (" forty", "prose"), ("-eight", "math"), (" luminous", "prose"),
+            (" switchboards", "prose"), (" suspended", "prose"), (" in", "syntax"), (" dark", "prose"),
+            (" obsidian", "prose"), (".", "punct"), (" Each", "syntax"), (" incoming", "prose"),
+            (" word", "prose"), (" chooses", "prose"), (" just", "syntax"), (" eight", "math"),
+            (" specialist", "prose"), (" chambers", "prose"), (" out", "syntax"), (" of", "syntax"),
+            (" one", "prose"), (" hundred", "prose"), (" twenty", "prose"), ("-eight", "math"),
+            (",", "punct"), (" threading", "prose"), (" a", "syntax"), (" shimmering", "prose"),
+            (" circuit", "prose"), (" pathway", "prose"), (" from", "syntax"), (" early", "prose"),
+            (" grammar", "prose"), (" vaults", "prose"), (" up", "syntax"), (" through", "syntax"),
+            (" logic", "think"), (",", "punct"), (" code", "code"), (",", "punct"),
+            (" and", "syntax"), (" metaphor", "prose"), (" galleries", "prose"), (".", "punct"),
+        ],
+    ),
+]
+
+
+class DemoMoEInferenceEngine(DemoInferenceEngine):
+    """Zero-download Qwen/Qwen3-30B-A3B simulator (48L x 128E Top-8 x 32Q/4KV heads)."""
+
+    REGIME_BANDS: dict[str, tuple[int, int]] = {
+        "syntax": (0, 20),
+        "think": (20, 44),
+        "code": (44, 68),
+        "math": (68, 92),
+        "prose": (92, 114),
+        "punct": (114, 128),
+    }
+
+    def __init__(
+        self,
+        n_layers: int = 48,
+        n_experts: int = 128,
+        top_k: int = 8,
+        hidden_dim: int = 2048,
+        n_heads: int = 32,
+        n_kv_heads: int = 4,
+    ) -> None:
+        super().__init__(
+            n_layers=n_layers,
+            mlp_dim=hidden_dim,
+            hidden_dim=hidden_dim,
+            n_heads=n_heads,
+        )
+        self.model_id = "Qwen/Qwen3-30B-A3B (Simulated MoE)"
+        self.n_experts = n_experts
+        self.moe_top_k = top_k
+        self.n_kv_heads = n_kv_heads
+        self.moe_layers = list(range(n_layers))
+
+        # Precompute structured per-regime expert affinity tables [L, E] with smooth L -> L+1 circuit paths
+        rng = np.random.default_rng(3030)
+        self._regime_affinities: dict[str, np.ndarray] = {}
+        for regime, (lo_raw, hi_raw) in self.REGIME_BANDS.items():
+            lo = int(lo_raw * n_experts / 128)
+            hi = max(lo + top_k, int(hi_raw * n_experts / 128))
+            hi = min(n_experts, hi)
+            table = np.zeros((n_layers, n_experts), dtype=np.float32)
+
+            # Build 4 coherent circuit "highways" per regime that weave gently through layers L=0..L-1
+            n_highways = max(3, min(6, top_k))
+            for h_idx in range(n_highways):
+                cur_e = int(rng.integers(lo, hi))
+                for l in range(n_layers):
+                    table[l, cur_e] += 3.4 - 0.25 * h_idx
+                    # Neighbor specialists inside the band
+                    nbr = lo + ((cur_e - lo + 1) % max(1, hi - lo))
+                    table[l, nbr] += 1.5
+                    # Gentle drift to create clear, traceable L -> L+1 diagonal/vertical circuit edges
+                    step_delta = int(rng.choice([-2, -1, 0, 0, 1, 2]))
+                    cur_e = lo + ((cur_e - lo + step_delta) % max(1, hi - lo))
+
+            # Add slight general-purpose shared anchor experts in early & late layers
+            for l in range(n_layers):
+                anchor_e = (l * 7 + (hash(regime) & 0x1F)) % n_experts
+                table[l, anchor_e] += 1.4
+
+            self._regime_affinities[regime] = table
+
+    def info(self) -> dict[str, Any]:
+        return {
+            "mode": "demo-moe",
+            "model_id": self.model_id,
+            "device": "simulated-qwen3-30b-a3b",
+            "dtype": "uint8-stream",
+            "n_layers": self.n_layers,
+            "mlp_dim": self.mlp_dim,
+            "hidden_dim": self.hidden_dim,
+            "n_heads": self.n_heads,
+            "n_kv_heads": self.n_kv_heads,
+            "total_mlp_neurons": self.n_layers * self.mlp_dim,
+            "has_chat_template": True,
+            "is_moe": True,
+            "n_experts": self.n_experts,
+            "moe_top_k": self.moe_top_k,
+            "has_shared_expert": False,
+            "moe_layers": self.moe_layers,
+        }
+
+    def _pick_moe_script(self, prompt: str) -> list[tuple[str, str]]:
+        low = prompt.lower()
+        if any(k in low for k in ("math", "flop", "equation", "proof", "calculate", "ratio")):
+            return _DEMO_MOE_SCRIPTS[1][1]
+        if any(k in low for k in ("poem", "metaphor", "story", "orchestra", "creative", "prose")):
+            return _DEMO_MOE_SCRIPTS[2][1]
+        return _DEMO_MOE_SCRIPTS[0][1]
+
+    def _synth_moe_routing(
+        self,
+        step: int,
+        token_text: str,
+        regime: str,
+        prev_mask: np.ndarray | None,
+        counts: np.ndarray,
+    ) -> tuple[np.ndarray, dict[str, Any], np.ndarray]:
+        L = self.n_layers
+        E = self.n_experts
+        K = self.moe_top_k
+
+        seed = (abs(hash(token_text)) + step * 104729) & 0xFFFFFFFF
+        rng = np.random.default_rng(seed)
+
+        # Base router logits: regime specialization + token-specific fingerprint + noise
+        logits = rng.normal(-1.8, 0.55, size=(L, E)).astype(np.float32)
+        logits += self._regime_affinities.get(regime, self._regime_affinities["prose"])
+
+        # Token-specific specialist experts (stable for identical tokens across the prompt!)
+        tok_rng = np.random.default_rng(abs(hash(token_text.strip().lower())) & 0xFFFFFFFF)
+        tok_experts = tok_rng.integers(0, E, size=(L, 3))
+        row_idx = np.arange(L)[:, None]
+        logits[row_idx, tok_experts] += 2.35
+
+        # Layer-depth sharpness modulation: middle layers are sharper (lower entropy), early/late slightly broader
+        depth = np.linspace(0.0, 1.0, L, dtype=np.float32)
+        temp = (1.18 - 0.36 * np.sin(depth * math.pi))[:, None]
+        scaled = logits / temp
+        scaled -= np.max(scaled, axis=-1, keepdims=True)
+        exps = np.exp(scaled)
+        probs = exps / np.sum(exps, axis=-1, keepdims=True)
+
+        router_u8 = np.clip(np.round(probs * 255.0), 0, 255).astype(np.uint8)
+
+        # Top-K extraction & renormalization (matching Qwen3MoeTopKRouter norm_topk_prob=True)
+        part_idx = np.argpartition(probs, -K, axis=-1)[:, -K:]
+        part_w = np.take_along_axis(probs, part_idx, axis=-1)
+        order = np.argsort(-part_w, axis=-1)
+        topk_idx = np.take_along_axis(part_idx, order, axis=-1)
+        topk_w = np.take_along_axis(part_w, order, axis=-1)
+        topk_w = topk_w / np.maximum(topk_w.sum(axis=-1, keepdims=True), 1e-9)
+
+        # Normalized per-layer entropy H_l in [0, 1]
+        max_ent = math.log(max(2, E))
+        ent = -np.sum(probs * np.log(np.maximum(probs, 1e-9)), axis=-1) / max_ent
+        ent = np.clip(ent, 0.0, 1.0)
+
+        # Binary active mask & Jaccard turnover
+        cur_mask = np.zeros((L, E), dtype=bool)
+        cur_mask[row_idx, topk_idx] = True
+        if prev_mask is None:
+            turnover = np.zeros(L, dtype=np.float32)
+        else:
+            inter = np.sum(cur_mask & prev_mask, axis=-1).astype(np.float32)
+            union = np.maximum(np.sum(cur_mask | prev_mask, axis=-1).astype(np.float32), 1.0)
+            turnover = 1.0 - inter / union
+
+        counts += cur_mask.astype(np.int32)
+        total_steps = step + 1
+
+        flat_c = counts.ravel()
+        hot_k = min(16, flat_c.size)
+        hot_idx = np.argpartition(flat_c, -hot_k)[-hot_k:]
+        hot_idx = hot_idx[np.argsort(-flat_c[hot_idx])]
+        hot_experts = []
+        for fi in hot_idx:
+            cnt = int(flat_c[fi])
+            if cnt <= 0:
+                continue
+            hot_experts.append(
+                {
+                    "layer": int(fi // E),
+                    "expert": int(fi % E),
+                    "count": cnt,
+                    "pct": round(100.0 * cnt / max(1, total_steps), 1),
+                }
+            )
+
+        moe_meta: dict[str, Any] = {
+            "n_experts": E,
+            "top_k": K,
+            "topk_indices": [[int(e) for e in row] for row in topk_idx.tolist()],
+            "topk_weights": [[round(float(w), 4) for w in row] for row in topk_w.tolist()],
+            "layer_entropy": [round(float(x), 4) for x in ent.tolist()],
+            "layer_turnover": [round(float(x), 4) for x in turnover.tolist()],
+            "mean_entropy": round(float(np.mean(ent)), 4),
+            "mean_turnover": round(float(np.mean(turnover)), 4),
+            "hot_experts": hot_experts,
+            "session_tokens": total_steps,
+            "has_shared_expert": False,
+            "moe_layers": self.moe_layers,
+            "regime": regime,
+        }
+        return router_u8, moe_meta, cur_mask
+
+    async def stream_generate(
+        self,
+        cfg: GenerationConfig,
+        controls: LiveControls,
+    ) -> AsyncIterator[dict[str, Any] | ActivationFrame]:
+        prompt_tokens = _simple_tokenize(cfg.prompt)
+        script = self._pick_moe_script(cfg.prompt)[: cfg.max_new_tokens]
+        tokens = list(prompt_tokens)
+
+        yield {
+            "type": "session_start",
+            "prompt": cfg.prompt,
+            "prompt_tokens": prompt_tokens,
+            "prompt_len": len(prompt_tokens),
+            "model": self.info(),
+        }
+
+        counts = np.zeros((self.n_layers, self.n_experts), dtype=np.int32)
+        prev_mask: np.ndarray | None = None
+
+        # Prefill frame
+        t0 = time.perf_counter()
+        eff_src = "residual" if controls.source == "experts" else controls.source
+        u8, stats, top_n = self._synth_neurons(0, tokens[-1], eff_src, controls.norm_mode)
+        attn_u8 = self._synth_attention(tokens, 0)
+        router_u8, moe_meta, prev_mask = self._synth_moe_routing(0, tokens[-1], "syntax", prev_mask, counts)
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        first_tok = script[0][0] if script else "."
+
+        yield ActivationFrame(
+            meta={
+                "type": "frame",
+                "step": 0,
+                "token_index": len(tokens) - 1,
+                "token_id": 151645,
+                "token_text": tokens[-1],
+                "is_prompt": True,
+                "seq_len": len(tokens),
+                "attn_offset": 0,
+                "step_ms": round(dt_ms, 2),
+                "tok_per_sec": round(1000.0 / max(dt_ms, 0.5), 1),
+                "source": controls.source,
+                "norm_mode": controls.norm_mode,
+                "layer_stats": stats,
+                "top_neurons": top_n,
+                "moe": moe_meta,
+                "top_logits": [
+                    {"id": 151667, "text": first_tok, "prob": 0.71},
+                    {"id": 101, "text": " Let", "prob": 0.12},
+                    {"id": 102, "text": " In", "prob": 0.08},
+                    {"id": 103, "text": " Here", "prob": 0.05},
+                    {"id": 104, "text": " To", "prob": 0.04},
+                ],
+            },
+            neurons_u8=u8,
+            attention_u8=attn_u8,
+            router_u8=router_u8,
+        )
+
+        default_tps = 10.0
+        for step, (tok, regime) in enumerate(script, start=1):
+            if controls.stop_requested:
+                break
+            while controls.paused and not controls.step_once and not controls.stop_requested:
+                await asyncio.sleep(0.03)
+            if controls.stop_requested:
+                break
+            if controls.step_once:
+                controls.step_once = False
+
+            t0 = time.perf_counter()
+            tokens.append(tok)
+            eff_src = "residual" if controls.source == "experts" else controls.source
+            u8, stats, top_n = self._synth_neurons(step, tok, eff_src, controls.norm_mode)
+            attn_u8 = self._synth_attention(tokens, step)
+            router_u8, moe_meta, prev_mask = self._synth_moe_routing(step, tok, regime, prev_mask, counts)
+            compute_ms = (time.perf_counter() - t0) * 1000.0
+
+            next_preview = script[step][0] if step < len(script) else "<|im_end|>"
+            target_tps = controls.max_tps if controls.max_tps > 0 else default_tps
+            target_dt = 1.0 / target_tps
+            remaining = target_dt - (time.perf_counter() - t0)
+            if remaining > 0.002:
+                await asyncio.sleep(remaining)
+
+            total_ms = (time.perf_counter() - t0) * 1000.0
+            yield ActivationFrame(
+                meta={
+                    "type": "frame",
+                    "step": step,
+                    "token_index": len(tokens) - 1,
+                    "token_id": 2000 + step,
+                    "token_text": tok,
+                    "is_prompt": False,
+                    "seq_len": len(tokens),
+                    "attn_offset": 0,
+                    "step_ms": round(compute_ms, 2),
+                    "tok_per_sec": round(1000.0 / max(total_ms, 0.5), 1),
+                    "source": controls.source,
+                    "norm_mode": controls.norm_mode,
+                    "layer_stats": stats,
+                    "top_neurons": top_n,
+                    "moe": moe_meta,
+                    "top_logits": [
+                        {"id": 3000 + step, "text": next_preview, "prob": 0.62},
+                        {"id": 3001, "text": " the", "prob": 0.13},
+                        {"id": 3002, "text": " of", "prob": 0.10},
+                        {"id": 3003, "text": ",", "prob": 0.08},
+                        {"id": 3004, "text": " in", "prob": 0.07},
+                    ],
+                },
+                neurons_u8=u8,
+                attention_u8=attn_u8,
+                router_u8=router_u8,
             )
 
         yield {"type": "session_end", "total_tokens": len(tokens)}

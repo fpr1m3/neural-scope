@@ -7,19 +7,25 @@ import sys
 
 import uvicorn
 
-from neural_scope.engine import DemoInferenceEngine, PyTorchInferenceEngine, build_tiny_qwen_model
+from neural_scope.engine import (
+    DemoInferenceEngine,
+    DemoMoEInferenceEngine,
+    PyTorchInferenceEngine,
+    build_tiny_qwen3_moe_model,
+    build_tiny_qwen_model,
+)
 from neural_scope.server import create_app
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="neural-scope",
-        description="Real-time GPU-accelerated neuron activation & attention arc visualizer for local LLMs.",
+        description="Real-time GPU-accelerated neuron activation, MoE routing & attention arc visualizer for local LLMs.",
     )
     p.add_argument(
         "--model",
         default="Qwen/Qwen3-4B-Instruct-2507",
-        help="Hugging Face model ID or local path (default: Qwen/Qwen3-4B-Instruct-2507)",
+        help="Hugging Face model ID or local path (e.g. Qwen/Qwen3-30B-A3B, ibm-granite/granite-3.1-1b-a400m-instruct)",
     )
     p.add_argument(
         "--device",
@@ -36,17 +42,27 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--load-in-4bit",
         action="store_true",
-        help="Load model in 4-bit NF4 via bitsandbytes (CUDA only)",
+        help="Load model in 4-bit NF4 via bitsandbytes (CUDA only, e.g. Qwen/Qwen3-30B-A3B on RTX 4090)",
     )
     p.add_argument(
         "--demo",
         action="store_true",
-        help="Run simulated Qwen3-4B (36L x 9,728N x 32H) stream with zero model download",
+        help="Run simulated dense Qwen3-4B (36L x 9,728N x 32H) stream with zero model download",
+    )
+    p.add_argument(
+        "--demo-moe",
+        action="store_true",
+        help="Run simulated Qwen3-30B-A3B MoE (48L x 128E Top-8 x 32H) stream with zero model download",
     )
     p.add_argument(
         "--tiny-test",
         action="store_true",
         help="Run a tiny in-memory PyTorch Qwen3ForCausalLM for fast local verification",
+    )
+    p.add_argument(
+        "--tiny-moe-test",
+        action="store_true",
+        help="Run a tiny in-memory PyTorch Qwen3MoeForCausalLM (6L x 16E Top-4) for fast MoE verification",
     )
     p.add_argument("--host", default="127.0.0.1", help="Bind host (use 0.0.0.0 for LAN viewing)")
     p.add_argument("--port", type=int, default=8765, help="HTTP/WebSocket port (default: 8765)")
@@ -56,9 +72,25 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
-    if args.demo:
+    if args.demo_moe:
+        print(
+            "[neural-scope] Starting in DEMO MoE mode "
+            "(simulated Qwen3-30B-A3B: 48L x 128E Top-8 x 32H)"
+        )
+        engine = DemoMoEInferenceEngine()
+    elif args.demo:
         print("[neural-scope] Starting in DEMO mode (simulated Qwen3-4B: 36L x 9,728N x 32H)")
         engine = DemoInferenceEngine()
+    elif args.tiny_moe_test:
+        print("[neural-scope] Starting with in-memory tiny PyTorch Qwen3MoeForCausalLM (6L x 16E Top-4)")
+        model, tok = build_tiny_qwen3_moe_model()
+        engine = PyTorchInferenceEngine(
+            model_id="Qwen3-MoE-Tiny-InMemory",
+            device=args.device,
+            dtype="fp32",
+            model=model,
+            tokenizer=tok,
+        )
     elif args.tiny_test:
         print("[neural-scope] Starting with in-memory tiny PyTorch Qwen3ForCausalLM")
         model, tok = build_tiny_qwen_model()

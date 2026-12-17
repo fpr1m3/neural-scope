@@ -29,8 +29,12 @@
           <span class="metric-val" id="stat-ms">—</span>
         </div>
         <div class="metric">
-          <span class="metric-label">NEURONS LIVE</span>
+          <span class="metric-label" id="stat-neurons-label">NEURONS LIVE</span>
           <span class="metric-val" id="stat-neurons">—</span>
+        </div>
+        <div class="metric hidden" id="metric-moe-routing">
+          <span class="metric-label">MOE ENTROPY · DRIFT</span>
+          <span class="metric-val" id="stat-moe">—</span>
         </div>
         <div class="metric">
           <span class="metric-label">TOKEN</span>
@@ -54,7 +58,7 @@
           placeholder="Enter a prompt to watch the network fire in real time..."
           autocomplete="off"
         />
-        <div class="preset-group" title="Quick prompt presets">
+        <div class="preset-group" id="preset-group" title="Quick prompt presets">
           <button type="button" class="btn-chip" data-preset="Trace how attention heads and SwiGLU MLP neurons collaborate to predict the next token.">Induction</button>
           <button type="button" class="btn-chip" data-preset="Write a fast Python function to pack GPU activation tensors into a uint8 ring buffer.">Code</button>
           <button type="button" class="btn-chip" data-preset="Describe a 36-layer neural network as a poetic metaphor of a glass orchestra.">Metaphor</button>
@@ -87,11 +91,11 @@
     <main class="observatory">
       <!-- Left Primary Visualizations -->
       <div class="viz-column">
-        <!-- Panel 1: WebGL2 Neuron Activation Observatory -->
+        <!-- Panel 1: WebGL2 Neuron / MoE Routing Observatory -->
         <section class="panel panel-neurons">
           <div class="panel-header">
             <div class="panel-title-group">
-              <h2 class="panel-title">NEURON ACTIVATION MATRIX</h2>
+              <h2 class="panel-title" id="primary-panel-title">NEURON ACTIVATION MATRIX</h2>
               <span class="panel-hint" id="neuron-dims-label">36L × 9,728N</span>
             </div>
 
@@ -101,12 +105,24 @@
                 <button type="button" class="seg-btn" data-view-mode="3d">3D Stack</button>
               </div>
 
-              <div class="seg-group" role="group" aria-label="Activation source">
-                <button type="button" class="seg-btn active" data-source="mlp">MLP SwiGLU</button>
+              <div class="seg-group" role="group" aria-label="Activation source" id="source-group">
+                <button type="button" class="seg-btn hidden" data-source="experts" id="btn-source-experts">MoE Experts</button>
+                <button type="button" class="seg-btn active" data-source="mlp" id="btn-source-mlp">MLP SwiGLU</button>
                 <button type="button" class="seg-btn" data-source="residual">Residual</button>
               </div>
 
-              <div class="seg-group" role="group" aria-label="Normalization mode">
+              <!-- MoE-specific Display Mode & Pathways -->
+              <div class="seg-group hidden" role="group" aria-label="MoE display mode" id="moe-display-group">
+                <button type="button" class="seg-btn active" data-moe-display="current" title="Show Top-K active experts for the current token">Current Token</button>
+                <button type="button" class="seg-btn" data-moe-display="heatmap" title="Show cumulative expert specialization heatmap across the session">Session Heatmap</button>
+              </div>
+
+              <label class="toggle-chip hidden" id="moe-pathways-wrap" title="Draw glowing L → L+1 expert routing circuit pathways">
+                <input id="moe-pathways-toggle" type="checkbox" checked />
+                <span>Pathways</span>
+              </label>
+
+              <div class="seg-group" role="group" aria-label="Normalization mode" id="norm-group">
                 <button type="button" class="seg-btn active" data-norm="delta" title="Z-score delta from running per-neuron EMA (strips static outliers)">Delta Z</button>
                 <button type="button" class="seg-btn" data-norm="raw" title="Signed compressed raw magnitude (reveals massive activation columns)">Raw</button>
               </div>
@@ -122,7 +138,7 @@
                 <span>Gain</span>
                 <input id="gain-slider" type="range" min="0.5" max="3.0" step="0.05" value="1.35" />
               </label>
-              <label class="mini-slider" title="Noise floor gate (isolate top firing neurons)">
+              <label class="mini-slider" id="gate-slider-wrap" title="Noise floor gate (isolate top firing neurons)">
                 <span>Gate</span>
                 <input id="threshold-slider" type="range" min="0.0" max="0.6" step="0.02" value="0.06" />
               </label>
@@ -131,21 +147,22 @@
                 <input id="trail-slider" type="range" min="0.0" max="0.85" step="0.05" value="0.55" />
               </label>
 
-              <button type="button" id="btn-reset-view" class="btn-mini" title="Reset zoom/orbit (R)">Reset</button>
+              <button type="button" id="btn-reset-view" class="btn-mini" title="Reset zoom/orbit & pinned expert (R)">Reset</button>
             </div>
           </div>
 
           <div class="neuron-stage">
-            <div class="layer-rail" id="layer-rail" title="Per-layer L2 energy — click any layer to solo & sync with Attention Arcs"></div>
+            <div class="layer-rail" id="layer-rail" title="Per-layer energy / router entropy — click any layer to solo & sync with Attention Arcs"></div>
             <div class="webgl-wrap">
               <canvas id="neuron-canvas"></canvas>
+              <canvas id="moe-canvas" class="hidden"></canvas>
               <div class="canvas-hud-left" id="neuron-hud">
                 Scroll to zoom · Drag to pan · Click layer to solo
               </div>
               <div class="canvas-hud-right">
-                <span class="legend-neg">−</span>
+                <span class="legend-neg" id="legend-lo">−</span>
                 <span class="legend-bar" id="legend-bar"></span>
-                <span class="legend-pos">+</span>
+                <span class="legend-pos" id="legend-hi">+</span>
               </div>
             </div>
           </div>
@@ -205,7 +222,7 @@
         <section class="panel panel-transcript">
           <div class="panel-header compact">
             <h2 class="panel-title">LIVE OUTPUT</h2>
-            <span class="panel-hint">Click any token to inspect</span>
+            <span class="panel-hint" id="transcript-hint">Click any token to inspect</span>
           </div>
           <div class="transcript-body" id="transcript-body">
             <span class="placeholder-note">Press <strong>Generate</strong> to stream activations and attention arcs in real time.</span>
@@ -221,12 +238,46 @@
           <div class="logits-list" id="logits-list"></div>
         </section>
 
-        <!-- Top Firing Neurons -->
+        <!-- Top Firing Neurons / MoE Telemetry Inspector -->
         <section class="panel panel-spikes">
           <div class="panel-header compact">
-            <h2 class="panel-title">TOP FIRING NEURONS</h2>
-            <span class="panel-hint">Click to locate</span>
+            <h2 class="panel-title" id="inspector-panel-title">TOP FIRING NEURONS</h2>
+            <div class="seg-group hidden" id="moe-inspector-tabs" role="group" aria-label="MoE inspector view">
+              <button type="button" class="seg-btn active" data-moe-tab="hot">Hot</button>
+              <button type="button" class="seg-btn" data-moe-tab="layer">Layer K</button>
+              <button type="button" class="seg-btn" data-moe-tab="neurons">Neurons</button>
+            </div>
+            <span class="panel-hint" id="inspector-panel-hint">Click to locate</span>
           </div>
+
+          <!-- MoE Live Telemetry Summary Strip -->
+          <div class="moe-telemetry-box hidden" id="moe-telemetry-box">
+            <div class="moe-gauge">
+              <div class="moe-gauge-head">
+                <span>Entropy</span>
+                <strong id="moe-entropy-val">—</strong>
+              </div>
+              <div class="moe-gauge-track">
+                <div class="moe-gauge-fill entropy" id="moe-entropy-bar" style="width:0%"></div>
+              </div>
+            </div>
+            <div class="moe-gauge">
+              <div class="moe-gauge-head">
+                <span>Turnover</span>
+                <strong id="moe-turnover-val">—</strong>
+              </div>
+              <div class="moe-gauge-track">
+                <div class="moe-gauge-fill turnover" id="moe-turnover-bar" style="width:0%"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Pinned Expert Banner (shown when user clicks an expert) -->
+          <div class="pinned-expert-bar hidden" id="pinned-expert-bar">
+            <span id="pinned-expert-label">Pinned L00 · E000</span>
+            <button type="button" id="btn-clear-expert" class="btn-mini">Clear</button>
+          </div>
+
           <div class="spikes-list" id="spikes-list"></div>
         </section>
 
@@ -234,9 +285,9 @@
         <section class="panel panel-roadmap">
           <div class="roadmap-row">
             <span class="roadmap-badge active">MLP + Residual</span>
+            <span class="roadmap-badge active">MoE Routing</span>
             <span class="roadmap-badge active">Attention Arcs</span>
             <span class="roadmap-badge next" title="Residual stream hooks are already wired for unembedding projection">Logit Lens · Next</span>
-            <span class="roadmap-badge next" title="Plug-in encoder slot planned for Gemma Scope / Qwen SAEs">SAEs · Next</span>
           </div>
         </section>
       </aside>

@@ -4,7 +4,7 @@ import json
 
 from fastapi.testclient import TestClient
 
-from neural_scope.engine import DemoInferenceEngine
+from neural_scope.engine import DemoInferenceEngine, DemoMoEInferenceEngine
 from neural_scope.protocol import unpack_frame
 from neural_scope.server import create_app
 
@@ -22,6 +22,7 @@ def test_http_and_ws_demo_stream():
     r_info = client.get("/api/info")
     assert r_info.status_code == 200
     assert r_info.json()["n_layers"] == 12
+    assert r_info.json()["is_moe"] is False
 
     # Verify binary WebSocket streaming
     with client.websocket_connect("/ws") as ws:
@@ -59,3 +60,59 @@ def test_http_and_ws_demo_stream():
         assert len(frames) == 6  # 1 prefill + 5 generated tokens
         assert frames[-1].neurons_u8.shape == (12, 256)
         assert frames[-1].attention_u8.shape[:2] == (12, 8)
+        assert frames[-1].router_u8 is None
+
+
+def test_http_and_ws_demo_moe_stream():
+    engine = DemoMoEInferenceEngine(
+        n_layers=48, n_experts=128, top_k=8, hidden_dim=256, n_heads=8
+    )
+    app = create_app(engine)
+    client = TestClient(app)
+
+    r_info = client.get("/api/info")
+    assert r_info.status_code == 200
+    info = r_info.json()
+    assert info["is_moe"] is True
+    assert info["n_layers"] == 48
+    assert info["n_experts"] == 128
+    assert info["moe_top_k"] == 8
+
+    with client.websocket_connect("/ws") as ws:
+        hello = json.loads(ws.receive_text())
+        assert hello["type"] == "model_info"
+        assert hello["model"]["is_moe"] is True
+
+        ws.send_text(
+            json.dumps(
+                {
+                    "type": "generate",
+                    "prompt": "Explain Top-8 MoE routing in Python",
+                    "max_new_tokens": 6,
+                    "source": "experts",
+                    "norm_mode": "delta",
+                    "max_tps": 1000,
+                }
+            )
+        )
+
+        start = json.loads(ws.receive_text())
+        assert start["type"] == "session_start"
+
+        frames = []
+        while True:
+            msg = ws.receive()
+            if "bytes" in msg and msg["bytes"] is not None:
+                frames.append(unpack_frame(msg["bytes"]))
+            elif "text" in msg and msg["text"] is not None:
+                payload = json.loads(msg["text"])
+                if payload["type"] == "session_end":
+                    break
+
+        assert len(frames) == 7  # 1 prefill + 6 generated tokens
+        last = frames[-1]
+        assert last.router_u8 is not None
+        assert last.router_u8.shape == (48, 128)
+        assert last.meta["moe"]["top_k"] == 8
+        assert len(last.meta["moe"]["topk_indices"]) == 48
+        assert len(last.meta["moe"]["hot_experts"]) > 0

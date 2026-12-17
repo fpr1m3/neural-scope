@@ -115,7 +115,7 @@ def create_app(engine: Any) -> FastAPI:
                     controls.wake()
 
                 elif cmd == "config":
-                    if "source" in msg and msg["source"] in ("mlp", "residual"):
+                    if "source" in msg and msg["source"] in ("mlp", "residual", "experts"):
                         controls.source = msg["source"]
                     if "norm_mode" in msg and msg["norm_mode"] in ("delta", "raw"):
                         controls.norm_mode = msg["norm_mode"]
