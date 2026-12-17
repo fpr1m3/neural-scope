@@ -11,6 +11,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from neural_scope import __version__
 from neural_scope.engine import GenerationConfig, LiveControls
 from neural_scope.protocol import ActivationFrame, pack_frame
 
@@ -19,7 +20,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 
 def create_app(engine: Any) -> FastAPI:
     """Create the FastAPI app wired to a loaded inference engine."""
-    app = FastAPI(title="Neural Scope", version="0.1.0")
+    app = FastAPI(title="Neural Scope", version=__version__)
     app.state.engine = engine
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

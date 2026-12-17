@@ -1,3 +1,3 @@
-"""Neural Scope: Real-time LLM neuron activation & attention arc visualizer."""
+"""Neural Scope: Real-time LLM MoE routing, neuron activation & attention arc observatory."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

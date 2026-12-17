@@ -1,21 +1,34 @@
 # Neural Scope
 
-**Real-time GPU-accelerated neuron activation, Mixture-of-Experts (MoE) routing, and attention arc observatory for local LLMs.**
+**Real-time GPU-accelerated Mixture-of-Experts (MoE) routing, neuron activation, and attention arc observatory for local LLMs.**
 
-Watch live **MoE Expert Routing Matrices (`48L × 128E` Top-8)**, **3D Expert Circuit Pathways**, **SwiGLU MLP neurons**, and **multi-head attention arcs** fire in real time on **NVIDIA GPUs (RTX 4090 / CUDA)**, **Apple Silicon (M5 MacBook Pro / MPS)**, or **CPU** (with compact MoEs like `ibm-granite/granite-3.1-1b-a400m-instruct`).
+Watch live **MoE Expert Routing Matrices (`48L × 128E` Top-8)**, **3D Expert Circuit Pathways**, **SwiGLU MLP neurons**, and **multi-head attention arcs** fire in real time on **NVIDIA GPUs (RTX 4090 / CUDA)**, **Apple Silicon (M5 MacBook Pro / MPS)**, or **CPU**.
 
 ---
 
 ## Features
 
-- **Automatic Dense & MoE Detection:** Auto-detects dense SwiGLU/MLP transformers (`Qwen3`, `Llama`, `Gemma`, `Mistral`, `Phi`, `GPT-2`) and Mixture-of-Experts transformers (`Qwen3-MoE`, `Qwen2-MoE`, `Granite-MoE`, `OLMoE`, `Mixtral`, `DeepSeek-MoE`, including hybrid dense+MoE layers and shared experts) across `transformers` 4.51+ and 5.x.
+- **Automatic Dense & MoE Detection:** Auto-detects dense transformers (`Qwen3`, `Qwen2.5`, `Llama`, `Gemma`, `Mistral`, `Phi`, `GPT-2`) and Mixture-of-Experts transformers (`Qwen3-MoE`, `Qwen2-MoE`, `Granite-MoE`, `OLMoE`, `Mixtral`, `DeepSeek-MoE`—including hybrid dense+MoE stacks and shared experts) across both `transformers` 4.51+ and 5.x.
+- **Built-In 4-bit NF4 Quantization for Fused 3D MoEs (`transformers` v5+):** Includes a drop-in [`NF4Experts3D`](neural_scope/quant_moe.py) quantizer that packs fused 3D expert tensors (`gate_up_proj`, `down_proj`) per expert into bitsandbytes 4-bit NF4 and dequantizes *only* the active Top-K experts per token—enabling **`Qwen/Qwen3-30B-A3B`** (~16.2 GB VRAM) to run comfortably on a single 24 GB RTX 4090.
 - **Live Expert Routing Matrix & Cumulative Session Heatmap:** Visualize all `48L × 128E` (or `24L × 32E`) experts where dormant experts stay dark and Top-K active experts glow proportional to routing weight. Toggle between **Current Token Routing** and **Cumulative Session Heatmap** to watch expert specialization emerge across `<think>` reasoning, code, math, and prose.
-- **3D Expert Circuit Pathways:** Interactive drag-to-orbit 3D stack of layer slabs with luminous edges connecting Top-K active experts from Layer `L → L+1`.
-- **MoE Telemetry Inspector & Clickable Expert Filtering:** Live per-layer router entropy, Jaccard expert turnover rate (`% changed vs. prev token`), hottest session experts, per-layer Top-K weight breakdown, and **click-to-pin any Expert `(L, E)`** to highlight every token in the transcript and attention rail that routed through it.
-- **Full-Network WebGL2 Neuron Matrix (2D & 3D Stack):** Streams every layer's SwiGLU MLP / MoE MLP output or residual stream over a zero-copy binary WebSocket (`uint8` `R8` GPU texture) with Delta Z-score vs. Raw mode.
-- **Live Attention Arcs:** Draws glowing Bézier arcs synced with layer selection, a clickable **head sharpness strip**, and a one-click **Hide BOS Sink** toggle.
+- **3D Expert Circuit Pathways:** Interactive drag-to-orbit 3D stack of layer slabs with glowing `L → L+1` edges tracing active Top-K expert pathways through the network.
+- **MoE Telemetry Inspector & Clickable Expert Filtering:** Live per-layer router entropy, Jaccard expert turnover (`% changed vs. prev token`), hottest session experts, per-layer Top-K weight bars, and **click-to-pin any Expert `(L, E)`** to highlight every token in `LIVE OUTPUT` and the Attention Token Rail that routed through it.
+- **Full-Network WebGL2 Neuron Matrix (2D & 3D Stack):** Streams every layer's SwiGLU MLP / MoE MLP output or residual stream over a zero-copy binary WebSocket (`uint8` `R8` GPU texture) with GPU-side EMA **Delta Z-score** vs. **Raw** mode.
+- **Live Attention Arcs:** HiDPI Canvas2D Bézier arcs synced with layer selection, a clickable **per-head sharpness strip**, and a one-click **Hide BOS Sink** toggle.
 - **Time-Travel Scrubber & Cadence Throttle:** Throttle streams to 1.5–12 tok/s, pause/step token-by-token, or scrub backward across 256 frames (updating both current routing and cumulative session heatmaps to the exact scrubbed token).
 - **Zero Frontend Build Step:** Pure ES modules + WebGL2 + Canvas2D served straight from FastAPI.
+
+---
+
+## Tested Models & Hardware Profiles
+
+| Model | Architecture | Dimensions | Recommended Command | Approx. Footprint |
+|---|---|---|---|---|
+| `Qwen/Qwen3-30B-A3B` | `qwen3_moe` (MoE) | 48L · 128E (Top-8) · 32Q/4KV | `--model Qwen/Qwen3-30B-A3B --load-in-4bit` | ~16.2 GB VRAM (RTX 4090) |
+| `ibm-granite/granite-3.1-1b-a400m-instruct` | `granitemoe` (MoE) | 24L · 32E (Top-8) · 16Q/8KV | `--model ibm-granite/granite-3.1-1b-a400m-instruct --dtype bf16` | ~2.6 GB RAM/VRAM (CPU / MPS / CUDA) |
+| `Qwen/Qwen3-4B-Instruct-2507` | `qwen3` (Dense) | 36L · 9,728N · 32Q/8KV | `--model Qwen/Qwen3-4B-Instruct-2507` | ~8.1 GB RAM/VRAM (M5 Mac / RTX 4090) |
+| Simulated `Qwen3-30B-A3B` | MoE Simulator | 48L · 128E (Top-8) · 32Q/4KV | `--demo-moe` | Zero download |
+| Simulated `Qwen3-4B` | Dense Simulator | 36L · 9,728N · 32Q/8KV | `--demo` | Zero download |
 
 ---
 
@@ -31,30 +44,37 @@ cd neural-scope
 uv sync
 ```
 
-*(On Linux/Windows, `bitsandbytes>=0.46.1` for `--load-in-4bit` is installed automatically by `uv sync` and skipped on macOS. Make sure PyTorch has CUDA enabled on your RTX 4090—e.g. `uv pip install torch --index-url https://download.pytorch.org/whl/cu126` if `torch.cuda.is_available()` is false.)*
+*(On Linux and Windows, `bitsandbytes>=0.46.1` for `--load-in-4bit` is installed automatically by `uv sync` and skipped on macOS. On an NVIDIA GPU host, make sure PyTorch is installed with CUDA support—e.g. `uv pip install torch --index-url https://download.pytorch.org/whl/cu126` if `torch.cuda.is_available()` is false.)*
 
-### 2. Run on Qwen3-30B-A3B MoE (RTX 4090, 4-bit NF4, ~17–18 GB VRAM)
+Or with standard `pip`:
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e .
+```
+
+### 2. Run `Qwen/Qwen3-30B-A3B` MoE on RTX 4090 (4-bit NF4, ~16.2 GB VRAM)
 
 On the RTX 4090 machine:
 ```bash
 uv run neural-scope --model Qwen/Qwen3-30B-A3B --load-in-4bit --host 0.0.0.0 --port 8765
 ```
 
-Then open `http://<4090-lan-ip>:8765` on your MacBook Pro, or forward over SSH:
+View from your MacBook Pro over LAN (`http://<4090-lan-ip>:8765`) or forward over SSH:
 ```bash
 ssh -L 8765:127.0.0.1:8765 user@your-4090-host
 # Open http://localhost:8765 on your Mac
 ```
 
-### 3. Run a Small Real MoE on CPU or M5 Mac (Granite 3.1 1B-A400M)
+### 3. Run a Compact Real MoE on CPU or Apple Silicon (Granite 3.1 1B-A400M)
 
-`ibm-granite/granite-3.1-1b-a400m-instruct` (1.3B total / 400M active, 24 layers × 32 experts, Top-8) runs fast on CPU or MPS (~2.6 GB in `bf16`):
+`ibm-granite/granite-3.1-1b-a400m-instruct` (1.3B total / 400M active, 24L × 32E Top-8) runs live on CPU or MPS (~2.6 GB in `bf16`):
 
 ```bash
 uv run neural-scope --model ibm-granite/granite-3.1-1b-a400m-instruct --dtype bf16
 ```
 
-### 4. Run Dense Qwen3-4B (auto-detects CUDA on 4090 or MPS on M5 Mac)
+### 4. Run Dense `Qwen3-4B` (auto-detects CUDA on 4090 or MPS on M5 Mac)
 
 ```bash
 uv run neural-scope --model Qwen/Qwen3-4B-Instruct-2507
@@ -62,11 +82,11 @@ uv run neural-scope --model Qwen/Qwen3-4B-Instruct-2507
 
 ### 5. Instant Zero-Download Demos & In-Memory PyTorch Verification
 
-- **Full-scale 48L × 128E Top-8 simulated `Qwen3-30B-A3B` MoE demo (zero download):**
+- **Full-scale 48L × 128E Top-8 simulated `Qwen3-30B-A3B` MoE demo:**
   ```bash
   uv run neural-scope --demo-moe
   ```
-- **Full-scale 36L × 9,728N simulated dense `Qwen3-4B` demo (zero download):**
+- **Full-scale 36L × 9,728N simulated dense `Qwen3-4B` demo:**
   ```bash
   uv run neural-scope --demo
   ```
@@ -78,6 +98,23 @@ uv run neural-scope --model Qwen/Qwen3-4B-Instruct-2507
   ```bash
   uv run neural-scope --tiny-test
   ```
+
+---
+
+## CLI Reference
+
+| Flag | Default | Description |
+|---|---|---|
+| `--model` | `Qwen/Qwen3-4B-Instruct-2507` | Hugging Face model ID or local checkpoint path |
+| `--device` | `auto` | Compute backend: `auto` (CUDA → MPS → CPU), `cuda`, `mps`, `cpu` |
+| `--dtype` | `auto` | Precision: `auto` (`bf16` on CUDA/MPS, `fp32` on CPU), `bf16`, `fp16`, `fp32` |
+| `--load-in-4bit` | `false` | 4-bit NF4 double quantization via `bitsandbytes` (CUDA; includes fused 3D MoE support on `transformers` v5+) |
+| `--demo-moe` | `false` | Simulated `Qwen3-30B-A3B` (`48L × 128E` Top-8) stream with zero model download |
+| `--demo` | `false` | Simulated dense `Qwen3-4B` (`36L × 9,728N`) stream with zero model download |
+| `--tiny-moe-test` | `false` | In-memory real `Qwen3MoeForCausalLM` (`6L × 16E` Top-4) for fast verification |
+| `--tiny-test` | `false` | In-memory real dense `Qwen3ForCausalLM` (`6L × 384N`) for fast verification |
+| `--host` | `127.0.0.1` | Bind address (use `0.0.0.0` for LAN access) |
+| `--port` | `8765` | HTTP + WebSocket port |
 
 ---
 
@@ -93,10 +130,42 @@ uv run neural-scope --model Qwen/Qwen3-4B-Instruct-2507
 
 ---
 
-## How It Works Under the Hood
+## Architecture & Under the Hood
 
 1. **Zero-Stall PyTorch Hooks (`neural_scope/hooks.py`):**
-   - **MoE models:** Hooks each MoE layer's router (`mlp.gate` / `block_sparse_moe.router`), the active MoE block output, and each decoder layer's residual output. Computes softmax probabilities, Top-K indices/weights, normalized per-layer router entropy, Jaccard expert turnover vs. the previous token, and cumulative session expert counts **on-device in one batched `.cpu()` transfer per token**—without copying or materializing full expert weights.
+   - **MoE models:** Hooks each MoE layer's router (`mlp.gate` / `block_sparse_moe.router`), the active MoE block output, and each decoder layer's residual output (plus optional shared experts when present). Computes softmax probabilities, sorted Top-K indices/weights, normalized per-layer router entropy $H_l \in [0, 1]$, Jaccard expert turnover vs. the previous token, and cumulative session expert counts **on-device in one batched `.cpu()` transfer per token**—without copying or materializing full expert weights.
    - **Dense models:** Pre-hooks `mlp.down_proj` (exact post-SwiGLU activations `SiLU(gate(x)) * up(x)`) plus residual stream outputs with GPU-side EMA Delta Z-score normalization.
-2. **Eager Attention Capture (`neural_scope/engine.py`):** Loads models with `attn_implementation="eager"` and KV caching (`use_cache=True, output_attentions=True`), slicing only the latest token's `[layers, heads, seq_len]` attention weights on GPU and releasing intermediate tensors immediately to protect 24 GB VRAM budgets.
-3. **Binary WebSocket Protocol (`neural_scope/protocol.py`):** Streams each token as a single `NSCP` binary frame (`neurons_u8` + `attention_u8` + optional `router_u8`) decoded zero-copy in the browser (`protocol.js`).
+2. **4-bit NF4 Fused 3D MoE Quantizer (`neural_scope/quant_moe.py`):**
+   - In `transformers` v5+, MoE blocks store all experts as fused 3D `nn.Parameter` tensors (`gate_up_proj`, `down_proj`), which stock `bitsandbytes` (`replace_with_bnb_linear`) skips.
+   - `enable_bnb_4bit_fused_moe()` swaps fused 3D expert blocks on `meta` device with `NF4Experts3D`, reports `0.5` bytes/param during `device_map` planning, quantizes each layer's experts on the fly as shards load (supporting both fused 3D and legacy per-expert `experts.{e}.gate/up/down_proj` Hugging Face checkpoints), and dequantizes only the active Top-K experts during forward.
+   - On single-GPU CUDA hosts, `--load-in-4bit` pins directly to the active GPU with `dtype=bfloat16` for embeddings/head/norms, avoiding unnecessary `fp32` inflation and false CPU offload.
+3. **Eager Attention Capture (`neural_scope/engine.py`):**
+   - Loads models with `attn_implementation="eager"` and KV caching (`use_cache=True, output_attentions=True`), slicing only the latest token's `[layers, heads, seq_len]` attention weights on GPU and releasing `outputs` immediately after each step.
+4. **Binary WebSocket Protocol (`neural_scope/protocol.py` & `neural_scope/static/protocol.js`):**
+   - Each token streams as a single little-endian `NSCP` binary frame decoded zero-copy in JS:
+     ```text
+     [0..4)     uint32   magic ("NSCP" = 0x5043534E)
+     [4..8)     uint32   header_len
+     [8..+H)    UTF-8    JSON metadata (step, token, layer_stats, top_logits, top_neurons, optional moe)
+     [..+N)     uint8[]  neurons_u8   [n_layers, n_neurons]  (128 = 0.0 signed)
+     [..+A)     uint8[]  attention_u8 [n_layers, n_heads, attn_len]
+     [..+R)     uint8[]  router_u8    [n_layers, n_experts]  (optional, MoE models only)
+     ```
+
+---
+
+## Development & Tests
+
+Run the full test suite (covers dense `Qwen3ForCausalLM`, pure & hybrid `Qwen3MoeForCausalLM`, fused & legacy per-expert 4-bit NF4 MoE loading, binary protocol round-trip, and FastAPI WebSocket streaming):
+
+```bash
+uv run --extra dev pytest -v
+```
+
+### Roadmap
+- [x] Real-time Dense MLP & Residual WebGL2 Matrix (2D & 3D Stack)
+- [x] Live Attention Arcs with Head Sharpness Strip & BOS Sink Toggle
+- [x] Real-time MoE Routing Matrix, Session Heatmap, 3D Expert Circuit Pathways & Clickable Expert Inspection
+- [x] 4-bit NF4 Quantization for Fused 3D MoE Models on `transformers` v5+
+- [ ] **Live Logit Lens:** Project each layer's captured residual stream through `norm` + `lm_head` to watch the predicted token crystallize layer-by-layer.
+- [ ] **Sparse Autoencoder (SAE) Features:** Plug-in SAE encoder to overlay human-interpretable concepts alongside raw neurons and routed experts.
