@@ -1,6 +1,6 @@
 # MoE Expert Routing & 3D Expert Stack
 
-> **Applies to:** Mixture-of-Experts models (`--demo-moe`, `--tiny-moe-test`, `Qwen/Qwen3-30B-A3B`, `ibm-granite/granite-3.1-1b-a400m-instruct`, `OLMoE`, `Mixtral`, `DeepSeek-MoE`, including hybrid Dense+MoE stacks and models with shared experts).
+> **Applies to:** Mixture-of-Experts models (`--demo-moe`, `--tiny-moe-test`, `Qwen/Qwen3-30B-A3B`, `ibm-granite/granite-3.1-1b-a400m-instruct`, `allenai/OLMoE-1B-7B-0125-Instruct`, `Mixtral`, `DeepSeek-MoE`, including hybrid Dense+MoE stacks and models with shared experts), plus `--art` (`MoE Constellations`).
 
 Neural Scope hooks every MoE layer's router gate (`mlp.gate` / `block_sparse_moe.router`) directly on GPU and streams exact Top-K expert indices, routing weights, normalized router entropy, Jaccard expert turnover, and compressed full-expert probability maps (`router_u8`) on every token.
 
@@ -24,12 +24,12 @@ In **2D Matrix** mode, each **row** is a transformer layer (`L00` at top to `L{N
 
 | Callout | Control | Function & Tips |
 |---|---|---|
-| **1** | **2D Matrix / 3D Stack** (`3`) | Toggles between the flat `L × E` routing matrix and the interactive perspective **[3D MoE Expert Stack](#3d-moe-expert-stack)**. |
-| **2** | **Source Switcher** | Switches the primary canvas between:<br>• **MoE Experts**: Router selection & session specialization.<br>• **MoE MLP**: Active MoE block output neurons (switches to the [WebGL2 Neuron Matrix](neuron-matrix.md)).<br>• **Residual**: Post-layer residual stream activations.<br>• **Logit Lens** (`L`): Per-layer token crystallization ([Live Logit Lens](logit-lens.md)). |
+| **1** | **2D Matrix / 3D Stack** (`3`) | Toggles between the flat `L × E` routing matrix and the interactive perspective **[3D MoE Expert Stack](#3d-moe-expert-stack)**. In 3D mode, an **Orbit** button (`O`) also appears for smooth 3D Auto-Orbit. |
+| **2** | **Source Switcher** | Switches the primary canvas between:<br>• **MoE Experts**: Router selection & session specialization.<br>• **MoE MLP**: Active MoE block output neurons (switches to the [WebGL2 Neuron Matrix](neuron-matrix.md)).<br>• **Residual**: Post-layer residual stream activations.<br>• **Logit Lens** (`L`): Per-layer token crystallization ([Live Logit Lens](logit-lens.md)).<br>• **SAE Features** (`S`): Attached Sparse Autoencoder concepts & causal concept steering ([SAE Features](sae-features.md)). |
 | **3** | **Current Token / Session Heatmap** | **Current Token**: Live Top-K active experts for the active frame, with faint router-probability haze and decaying phosphor trails from prior tokens.<br>**Session Heatmap**: Cumulative selection frequency across every token up to the currently scrubbed timeline frame, with current-token Top-K experts outlined in cyan. |
 | **4** | **Colormap** | Applies one of four palettes to both 2D and 3D MoE views: `Cyan / Amber` (default), `Inferno`, `Biolum`, or `Thermal`. |
 | **5** | **Gain & Trail** | **`Gain`** (`0.5`–`3.0`, default `1.35`): Adjusts contrast/brightness of active routing weights and heatmap frequencies.<br>**`Trail`** (`0.0`–`0.85`, default `0.55`): Controls the phosphor decay length of recently active experts across sequential tokens (automatically cleared when scrubbing non-sequentially). |
-| **6** | **Reset** (`R`) | Resets 2D zoom/pan, 3D camera orbit, soloed layer selection, and any pinned expert. |
+| **6** | **Reset** (`R`) | Resets 2D zoom/pan, 3D camera orbit, soloed layer selection, and any pinned expert or pinned SAE concept. |
 | **7** | **Layer Rail** | One bar per layer aligned 1:1 with matrix rows. In `MoE Experts` mode, bar width represents **router sharpness** (`1 - 0.85 × H_l`: wider bars = sharper, more confident routing). Hover any row for exact `Entropy`, `Drift`, and `Top-1` expert; **click any row** (or press `↑`/`↓`) to solo that layer across all panels. In hybrid models, non-MoE dense layers appear dimmed with `0%` fill and a `Dense MLP` tooltip. |
 | **8** | **Hover HUD & Color Scale** | Displays mouse-gesture hints at rest. Hovering any MoE cell reports exact coordinates, active rank, routing weight `w`, raw softmax probability `p`, and session hit frequency (`Session count/total (%)`). The right badge shows the active scale (`0.0 → Top-1` in Current Token mode; `0 → Hot` in Session Heatmap mode). |
 | **9** | **Pinned Expert Beacon** | Clicking any expert cell `(L, E)` in the matrix (or any row in `MOE TELEMETRY`) pins that expert with a crisp **gold beacon frame**. Clicking the same expert again unpins it. |
@@ -70,7 +70,7 @@ Press **`3`** or click **3D Stack** to fold each layer's 1D expert row into a 2D
 | **2** | **Popped-Out Soloed Layer Slab** | When a layer is soloed via the Layer Rail (or `↑`/`↓`), its slab slides forward along the depth axis with a bright cyan frame while non-selected slabs gently dim. In hybrid Dense+MoE models, dense layers render with dashed slate outlines and a `·D` label suffix. |
 | **3** | **Gold 3D Pinned Beacon** | Any pinned expert renders with a persistent glowing gold halo ring—even if that expert is dormant on the current token or while in Session Heatmap mode. |
 | **4** | **Active Top-K Nodes** | Node radius and brightness scale with routing weight (or cumulative frequency in Session Heatmap mode), with subtle bloom halos on the top 2 dominant experts per layer. |
-| **5** | **3D Camera Controls** | **Drag** horizontally/vertically to orbit (`yaw`/`pitch`), **Scroll** to zoom camera distance (`1.75`–`5.5`), **Click Layer Rail** to pop out any layer slab, and **Double-click** the canvas (or press `R`) to reset the camera. |
+| **5** | **3D Camera Controls** | **Drag** horizontally/vertically to orbit (`yaw`/`pitch`), **Scroll** to zoom camera distance (`1.75`–`5.5`), press **`O`** (or click **Orbit**) for smooth 3D Auto-Orbit, **Click Layer Rail** to pop out any layer slab, and **Double-click** the canvas (or press `R`) to reset the camera. |
 
 ---
 
@@ -85,6 +85,7 @@ Press **`3`** or click **3D Stack** to fold each layer's 1D expert row into a 2D
 | **2D Matrix** | **Double-Click** | Reset 2D zoom & pan |
 | **3D Stack** | **Click + Drag** | Orbit camera (`yaw` and `pitch`) |
 | **3D Stack** | **Scroll Wheel** | Zoom camera closer/farther |
+| **3D Stack** | **Orbit (`O`)** | Toggle smooth automatic 3D camera rotation (pauses while dragging) |
 | **3D Stack** | **Double-Click** | Reset 3D camera orbit & distance |
 
 ---

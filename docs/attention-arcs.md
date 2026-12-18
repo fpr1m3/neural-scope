@@ -1,6 +1,6 @@
 # Live Attention Arcs
 
-> **Applies to:** Both **MoE** and **Dense** models. Always visible in the lower-left panel and synchronized with the active token, soloed layer, and pinned MoE expert.
+> **Applies to:** Both **MoE** and **Dense** models. Always visible in the lower-left panel and synchronized with the active token, soloed layer, and any pinned MoE expert or SAE concept.
 
 Neural Scope captures exact eager multi-head attention weights (`[n_layers, n_heads, seq_len]`) for the active query token on every generation step and renders luminous quadratic Bézier arcs pointing back to every attended prior token in the sequence.
 
@@ -22,7 +22,7 @@ Neural Scope captures exact eager multi-head attention weights (`[n_layers, n_he
 | **6** | **Scope & Hidden Sink `%` Readout** | Summarizes the active slice (e.g., `Layer L24 · Max Heads · Start sink hidden (39.6%)`), explicitly reporting how much attention probability mass is currently absorbed by the masked Token 0 sink. |
 | **7** | **Span-Coded Bézier Arcs** | Line thickness, glow bloom, and opacity scale with attention weight; weaker arcs draw underneath stronger beams. **Arc color encodes token span distance:**<br>• **Electric Cyan**: Short-range / local syntax & adjacent-token binding (`< 35%` of span scale).<br>• **Luminous Violet**: Mid-range clause & structural links (`35%`–`70%`).<br>• **Warm Amber-Gold**: Long-range retrieval, induction, & prompt recall (`> 70%`).<br>• **Circular Loop**: Self-attention on the active token draws a compact glowing loop right above the query token. |
 | **8** | **Active Query Token** | The currently inspected token glows with a cyan border and target beacon dot. All arcs originate from earlier tokens (or self) and converge onto this active token. Future tokens (when scrubbing backward in time) appear dimmed to the right. |
-| **9** | **Interactive Token Rail** | Horizontally scrollable strip of prompt tokens and generated tokens (`·` marks a leading space; `↵` marks a newline). The **top 4 attended tokens** above `Min W` display inline percentage badges (e.g., `29%`).<br>• **Hover any token chip** to dim all other arcs, isolate the hovered token's arc, and display a crisp boxed exact weight callout (e.g., `14.2%`).<br>• **Click any generated token chip** to immediately scrub the entire observatory to that token's frame.<br>• **Gold outline** *(MoE mode)*: Highlights every token that routed through your currently pinned MoE expert. |
+| **9** | **Interactive Token Rail** | Horizontally scrollable strip of prompt tokens and generated tokens (`·` marks a leading space; `↵` marks a newline). The **top 4 attended tokens** above `Min W` display inline percentage badges (e.g., `29%`).<br>• **Hover any token chip** to dim all other arcs, isolate the hovered token's arc, and display a crisp boxed exact weight callout (e.g., `14.2%`).<br>• **Click any generated token chip** to immediately scrub the entire observatory to that token's frame.<br>• **Gold outline** *(Dense & MoE)*: Highlights every token matching your currently pinned MoE expert *or* pinned [SAE concept](sae-features.md). |
 
 ---
 
@@ -48,4 +48,4 @@ Neural Scope masks Token 0 cleanly while **preserving exact raw weights** on all
 
 ---
 
-**Previous:** [← Live Logit Lens](logit-lens.md) · **Next:** [Right Inspector Column & Practical Workflows →](inspector-and-workflows.md)
+**Previous:** [← SAE Features & Concept Steering](sae-features.md) · **Next:** [Right Inspector Column & Practical Workflows →](inspector-and-workflows.md)

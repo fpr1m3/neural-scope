@@ -19,32 +19,39 @@ Watch live **MoE Expert Routing Matrices (`48L × 128E` Top-8)**, **3D MoE Exper
 - **3D Volumetric Hologram & MoE Constellation Art Studio (`--art`):** Zero-download procedural 3D studio turning the `32L × 128×64` WebGL2 3D Stack into a true volumetric hologram display (`Torus Knot`, `Double Helix`, `Spiral Galaxy`, `Quantum Ripples`, `Turing Coral`, `Supernova`, plus custom prompt-seeded harmonic sculptures) synchronized with `32L × 16×8` 3D MoE Particle Constellations.
 - **Live Attention Arcs:** HiDPI Canvas2D Bézier arcs synced with layer selection, a clickable **per-head sharpness strip**, and a one-click **Hide BOS Sink** toggle.
 - **Live Logit Lens (Layer Cascade & Token × Layer Matrix):** Projects each layer's captured residual stream through the model's final `norm` + `lm_head` in chunked GPU passes to watch the next token crystallize layer-by-layer—with Top-4 candidates, target rank & probability curves, router-aligned entropy/KL depth charts, a classic nostalgebraist **Token × Layer** heatmap, and an always-on ambient sparkline in `NEXT-TOKEN PROBS` that syncs when soloing any layer.
-- **Sparse Autoencoder (SAE) Features & Concept-Level Causal Steering (`S` / `SAE ▾`):** Hot-plug **Gemma Scope 2** (JumpReLU `.safetensors`), **Gemma Scope** (`.npz`), SAELens/community ReLU/TopK checkpoints, or an instant **Toy SAE** onto a live LLM without reloading model weights. Streams per-token active concepts (`L0`, reconstruction `FVE`, cosine similarity), **Active Concepts** bars, a **Token × Concept Timeline** heatmap, async live **Neuronpedia** human descriptions, click-to-pin concept highlighting across `LIVE OUTPUT` & Attention Arcs, and one-click **Concept-Level Causal Steering** (`+ Boost`, `− Suppress`, `0 Ablate`) injecting `±α · W_dec[f]` directly into the residual stream.
-- **Time-Travel Scrubber & Cadence Throttle:** Throttle streams to 1.5–24 tok/s, pause/step token-by-token, or scrub backward across 256 frames (updating current routing, cumulative session heatmaps, and Logit Lens trajectories to the exact scrubbed token).
+- **Sparse Autoencoder (SAE) Features & Concept-Level Causal Steering (`S` / `SAE ▾`):** Hot-plug **Gemma Scope 2** (JumpReLU `.safetensors`), **Gemma Scope** (`.npz`), SAELens/community ReLU/TopK checkpoints, or an instant **Toy SAE** onto a live LLM without reloading model weights. Streams per-token active concepts (`L0`, reconstruction `FVE`, cosine similarity), **Active Concepts** bars, a **Token × Concept Timeline** heatmap, async live **Neuronpedia** human descriptions (`NP ↗`), click-to-pin concept highlighting across `LIVE OUTPUT` & Attention Arcs, and one-click **Concept-Level Causal Steering** (`Steer α` 10–500 + `+ Boost`, `− Suppress`, `0 Ablate`) injecting `±α · W_dec[f]` directly into the residual stream.
+- **Time-Travel Scrubber & Cadence Throttle:** Throttle streams across `Max`, `24`, `12`, `6`, `4` (default), or `1.5` tok/s, pause/step token-by-token, or scrub backward across 256 frames (updating current routing, cumulative session heatmaps, Logit Lens trajectories, and SAE views to the exact scrubbed token).
 - **Zero Frontend Build Step:** Pure ES modules + WebGL2 + Canvas2D served straight from FastAPI.
 
 ---
 
 ## User Manual
 
-For a complete, illustrated guide to every UI control, mouse gesture, keyboard shortcut, and interpretability metric across both MoE and Dense modes, see the **[Neural Scope User Manual](docs/README.md)**:
+For a complete, illustrated guide to every UI control, mouse gesture, keyboard shortcut, and interpretability metric across MoE, Dense, SAE, and 3D Art Studio modes, see the **[Neural Scope User Manual](docs/README.md)**:
 
-- **[Observatory Overview & Transport Controls](docs/README.md)** — Full UI anatomy, Top Telemetry Bar, Prompt & Transport controls, Timeline Scrubber, and Keyboard Shortcuts
-- **[MoE Expert Routing & 3D Expert Stack](docs/moe-routing.md)** — 2D Routing Matrix, Session Heatmap, 3D Expert Stack, Click-to-Pin filtering, Router Entropy & Turnover
-- **[WebGL2 Neuron Activation Matrix](docs/neuron-matrix.md)** — `MLP SwiGLU` / `MoE MLP` & `Residual`, 2D & 3D Stack, Cortical Sorting (`Weights`/`Co-Act`), Interactive Steering Brush, `Delta Z` vs. `Raw`, `Gain` / `Gate` / `Trail`, Colormaps
+- **[Observatory Overview & Transport Controls](docs/README.md)** — Full UI anatomy, Top Telemetry Bar (`Models ▾` & `SAE ▾`), Prompt & Transport controls, Timeline Scrubber, and Keyboard Shortcuts
+- **[MoE Expert Routing & 3D Expert Stack](docs/moe-routing.md)** — 2D Routing Matrix, Session Heatmap, 3D Expert Stack (`3` / `O`), Click-to-Pin filtering, Router Entropy & Turnover
+- **[WebGL2 Neuron Activation Matrix](docs/neuron-matrix.md)** — `MLP SwiGLU` / `MoE MLP` & `Residual`, 2D & 3D Stack, Cortical Sorting (`Weights`/`Co-Act`), Interactive Steering Brush (`B`), `Delta Z` vs. `Raw`, `Gain` / `Gate` / `Trail`, Colormaps
 - **[Live Logit Lens](docs/logit-lens.md)** — `Layer Cascade`, `Token × Layer` Matrix, `Prob + Lock` / `Entropy H` / `KL → Final`, Crystallization Layer (`★ Lock`)
+- **[SAE Features & Concept Steering](docs/sae-features.md)** — Hot-plugging Gemma Scope 2 / Gemma Scope / TopK / ReLU / Toy SAEs, `Active Concepts` & `Concept Timeline`, live Neuronpedia labels, click-to-pin, and `Steer α` causal concept steering
 - **[Live Attention Arcs](docs/attention-arcs.md)** — Head Sharpness Strip, `Hide BOS / Start Sink`, `Min W`, Span Color Coding, Interactive Token Rail
-- **[Right Inspector Column & Practical Workflows](docs/inspector-and-workflows.md)** — `LIVE OUTPUT`, `NEXT-TOKEN PROBS`, `TOP FIRING NEURONS`, `MOE TELEMETRY`, and 5 step-by-step workflows
+- **[Right Inspector Column & Practical Workflows](docs/inspector-and-workflows.md)** — `LIVE OUTPUT`, `NEXT-TOKEN PROBS`, `TOP FIRING NEURONS`, `MOE TELEMETRY`, `SAE CONCEPTS & STEERING`, and 7 step-by-step workflows
+- **[Model Switcher, Colab GPU, Dev Proxy & API](docs/colab-and-models.md)** — Runtime model hot-swapping (`M`), Google Colab GPU notebook, `--proxy` split dev server, `--art` 3D Studio, and REST/WebSocket API reference
 
 ---
 
 ## Tested Models & Hardware Profiles
 
+All 12 built-in presets are one click away inside the **Models ▾** (`M`) switcher with automatic VRAM fit badges:
+
 | Model | Architecture | Dimensions | Recommended Command | Approx. Footprint |
 |---|---|---|---|---|
 | `Qwen/Qwen3-30B-A3B` | `qwen3_moe` (MoE) | 48L · 128E (Top-8) · 32Q/4KV | `--model Qwen/Qwen3-30B-A3B --load-in-4bit` | ~16.2 GB VRAM (RTX 4090 / Colab L4) |
+| `Qwen/Qwen3-8B` | `qwen3` (Dense) | 36L · 12,288N · 32Q/8KV | `--model Qwen/Qwen3-8B --load-in-4bit` | ~6.0 GB VRAM (4-bit CUDA) / ~15.3 GB bf16 |
+| `allenai/OLMoE-1B-7B-0125-Instruct` | `olmoe` (MoE) | 16L · 64E (Top-8) · 16Q/16KV | `--model allenai/OLMoE-1B-7B-0125-Instruct --load-in-4bit` | ~4.8 GB VRAM (Colab T4 / L4 / 4090) |
 | `ibm-granite/granite-3.1-1b-a400m-instruct` | `granitemoe` (MoE) | 24L · 32E (Top-8) · 16Q/8KV | `--model ibm-granite/granite-3.1-1b-a400m-instruct --dtype bf16` | ~2.6 GB RAM/VRAM (CPU / MPS / CUDA) |
 | `google/gemma-3-1b-it` + Gemma Scope 2 | `gemma3` + JumpReLU SAE | 26L · 16k SAE (L13) · 4Q/1KV | `--model google/gemma-3-1b-it --sae google/gemma-scope-2-1b-it --sae-file resid_post/layer_13_width_16k_l0_medium/params.safetensors` | ~2.4 GB VRAM (`HF_TOKEN` required) |
+| `google/gemma-2-2b-it` + Gemma Scope 1 | `gemma2` + JumpReLU SAE | 26L · 16k SAE (L20) · 8Q/4KV | `--model google/gemma-2-2b-it --sae google/gemma-scope-2b-pt-res --sae-file layer_20/width_16k/average_l0_71/params.npz` | ~5.5 GB VRAM (`HF_TOKEN` required) |
 | `Qwen/Qwen3-4B-Instruct-2507` | `qwen3` (Dense) | 36L · 9,728N · 32Q/8KV | `--model Qwen/Qwen3-4B-Instruct-2507` | ~8.1 GB RAM/VRAM (M5 Mac / RTX 4090) |
 | Simulated `Qwen3-30B-A3B` | MoE + Demo SAE | 48L · 128E (Top-8) · 32Q/4KV | `--demo-moe` | Zero download |
 | Simulated `Qwen3-4B` | Dense + Demo SAE | 36L · 9,728N · 32Q/8KV | `--demo` | Zero download |
@@ -148,7 +155,7 @@ Use **[`notebooks/colab_backend.ipynb`](notebooks/colab_backend.ipynb)** to run 
 | `--device` | `auto` | Compute backend: `auto` (CUDA → MPS → CPU), `cuda`, `mps`, `cpu` |
 | `--dtype` | `auto` | Precision: `auto` (`bf16` on CUDA/MPS, `fp32` on CPU), `bf16`, `fp16`, `fp32` |
 | `--load-in-4bit` | `false` | 4-bit NF4 double quantization via `bitsandbytes` (CUDA; includes fused 3D MoE support on `transformers` v5+) |
-| `--sae` | `None` | Attach a Sparse Autoencoder on startup: Hugging Face repo (e.g. `google/gemma-scope-2-1b-it`), local `.safetensors`/`.npz` path, or `toy` |
+| `--sae` | `None` | Attach a Sparse Autoencoder on startup: Hugging Face repo (e.g. `google/gemma-scope-2-1b-it`), local `.safetensors`/`.npz`/`.pt` file or directory, `toy`, or `demo` |
 | `--sae-file` | `""` | Path inside the Hugging Face SAE repo (e.g. `resid_post/layer_13_width_16k_l0_medium/params.safetensors`) |
 | `--sae-layer` | `-1` | Target transformer layer index for `--sae` (`-1` auto-infers from SAE config/filename or uses the middle layer) |
 | `--sae-np-model` | `None` | Optional Neuronpedia model slug for live feature explanations (e.g. `gemma-3-1b-it`) |
@@ -180,6 +187,7 @@ Use **[`notebooks/colab_backend.ipynb`](notebooks/colab_backend.ipynb)** to run 
 | `L` | Toggle Live Logit Lens (Layer Cascade / Token × Layer Matrix) |
 | `S` | Toggle **SAE Features** observatory (Active Concepts / Concept Timeline) |
 | `M` | Open / close **Model Switcher & Backend** modal |
+| `Escape` | Close an open **SAE Plug-In** or **Model Switcher** modal |
 | `R` | Reset zoom, pan, layer selection, and pinned expert / SAE concept |
 
 ---
@@ -228,4 +236,5 @@ uv run --extra dev pytest -v
 - [x] **Live Logit Lens:** Project each layer's captured residual stream through `norm` + `lm_head` to watch the predicted token crystallize layer-by-layer (Layer Cascade + Token × Layer Matrix + ambient sparkline).
 - [x] **Cortical / Topographic Sorting & Interactive Activation Steering:** Weight-geometry & live co-activation 2D/3D brain maps + live Excite / Suppress / Zero-Ablate brush hooks.
 - [x] **3D Hologram & MoE Constellation Art Studio (`--art`):** Real-time 3D volumetric voxel sculptures and synchronized 3D MoE particle constellations.
+- [x] **Google Colab GPU Backend, Split Dev Proxy (`--proxy`) & Live Model Hot-Swapping (`Models ▾`):** Private `tailcat` / `cloudflared` GPU backend kit with VRAM-safe runtime model switching across 12 curated presets.
 - [x] **Sparse Autoencoder (SAE) Features:** Hot-plug JumpReLU/TopK/ReLU SAEs (Gemma Scope 2, Gemma Scope, SAELens, Toy SAE) with live Neuronpedia concept labels, Active Concepts & Token × Concept Timeline views, click-to-pin highlighting, and concept-level causal steering.

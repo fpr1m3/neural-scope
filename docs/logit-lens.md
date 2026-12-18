@@ -24,7 +24,7 @@ Instead of waiting for the final layer to decode vocabulary logits, Neural Scope
 
 | Callout | Element | Function & Details |
 |---|---|---|
-| **1** | **Logit Lens Source (`L`)** | Activates Live Logit Lens in the Primary Observatory. Pressing `L` again returns to your previously active non-lens view (`MoE Experts`, `MLP SwiGLU`, or `Residual`). Note that non-lens controls (`2D/3D`, `Delta Z/Raw`, `Colormap`, `Gain`, `Gate`, `Trail`) automatically hide to give Logit Lens maximum vertical space. |
+| **1** | **Logit Lens Source (`L`)** | Activates Live Logit Lens in the Primary Observatory. Pressing `L` again returns to your previously active non-lens view (`MoE Experts`, `MLP SwiGLU`, or `Residual`). Note that non-lens controls (`2D/3D`, `Orbit`, Cortical `Index/Weights/Co-Act`, `Delta Z/Raw`, `Colormap`, `Gain`, `Gate`, `Trail`, `Brush`, and `Active Concepts/Concept Timeline`) automatically hide to give Logit Lens maximum vertical space. |
 | **2** | **Layer Cascade / Token × Layer** | Switches between the single-token **Layer Cascade** depth view and the multi-token **[Token × Layer Matrix](#token--layer-matrix-nostalgebraist-view)**. |
 | **3** | **p(target) Layer Rail** | In Logit Lens mode, the Layer Rail switches to emerald bars scaled to $p_\ell(\text{target})^{0.65}$ and marks the crystallization layer with a subtle indicator. When you scroll-zoom vertically into the Layer Cascade (`1.0×`–`6.0×`), the Layer Rail **zooms and pans in lockstep** so row numbers stay aligned 1:1 with cascade rows—even on 48-layer models. Click any layer to solo it. |
 | **4** | **Top-1..#4 Candidate Tracks & Target Rank** | Displays the top 4 decoded tokens (`TOP-1 PRED`, `#2`, `#3`, `#4`) at each layer with bottom probability fill strips:<br>• **Emerald / Gold cells**: Match the final layer's target token (`target_id`).<br>• **Slate / Blue cells**: Competing intermediate hypotheses.<br>• **`RANK` column**: Color-coded rank of the final target token at that layer—emerald `#1`, amber `#2`–`#5`, cyan `#6`–`#25`, muted slate `> #25` (`>999` if outside top 999).<br>*Dense-model loupe:* When rows are compact (`< 10.5px` tall on 48L models), hovering any layer pops up a floating **loupe banner** displaying `L##  #1 tok % · #2 tok % · #3 tok % · #4 tok %`. |
@@ -80,4 +80,4 @@ Click **Token × Layer** to display the classic multi-token Logit Lens grid acro
 
 ---
 
-**Previous:** [← WebGL2 Neuron Activation Matrix](neuron-matrix.md) · **Next:** [Live Attention Arcs →](attention-arcs.md)
+**Previous:** [← WebGL2 Neuron Activation Matrix](neuron-matrix.md) · **Next:** [SAE Features & Concept Steering →](sae-features.md)
