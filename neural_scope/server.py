@@ -19,6 +19,7 @@ from neural_scope import __version__
 from neural_scope.engine import GenerationConfig, LiveControls
 from neural_scope.manager import EngineManager, EngineSpec, build_engine
 from neural_scope.protocol import ActivationFrame, pack_frame
+from neural_scope.sae import NeuronpediaLabelCache, SAESpec, SAESteeringManager
 from neural_scope.steering import SteeringManager
 from neural_scope.topology import compute_coactivation_topology, serialize_topology_payload
 
@@ -77,9 +78,11 @@ def create_app(
             on_engine_change=lambda eng: setattr(app.state, "engine", eng),
         )
 
+    label_cache = NeuronpediaLabelCache()
     app.state.manager = manager
     app.state.engine = manager.engine
     app.state.api_token = token_secret
+    app.state.sae_label_cache = label_cache
 
     def _require_http_auth(request: Request) -> None:
         if not _token_matches(_extract_http_token(request), token_secret):
@@ -99,6 +102,7 @@ def create_app(
             "version": __version__,
             "loading": manager.is_loading,
             "model_id": info.get("model_id"),
+            "has_sae": bool(info.get("has_sae")),
             "auth_required": bool(token_secret),
         }
 
@@ -135,6 +139,45 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=f"Model load failed: {exc}") from exc
+
+    @app.get("/api/sae")
+    async def api_sae(request: Request) -> dict[str, Any]:
+        _require_http_auth(request)
+        return manager.sae_catalog_payload()
+
+    @app.post("/api/sae/load")
+    async def api_sae_load(request: Request) -> dict[str, Any]:
+        _require_http_auth(request)
+        try:
+            body = await request.json()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
+        try:
+            spec = SAESpec.from_payload(body)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            return await manager.load_sae(spec)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=f"SAE load failed: {exc}") from exc
+
+    @app.post("/api/sae/unload")
+    async def api_sae_unload(request: Request) -> dict[str, Any]:
+        _require_http_auth(request)
+        try:
+            return await manager.unload_sae()
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     async def _compute_topology_payload(source: str = "mlp") -> dict[str, Any]:
         eff_src = "mlp" if source == "mlp" else "residual"
@@ -188,12 +231,56 @@ def create_app(
         await ws.send_text(json.dumps({"type": "model_info", "model": manager.info()}))
 
         steering = SteeringManager()
-        controls = LiveControls(steering=steering)
+        sae_steering = SAESteeringManager()
+        controls = LiveControls(steering=steering, sae_steering=sae_steering)
         gen_task: asyncio.Task[None] | None = None
+        label_tasks: set[asyncio.Task[None]] = set()
         coact_buf: dict[str, deque[np.ndarray]] = {
             "mlp": deque(maxlen=COACT_HISTORY_MAX),
             "residual": deque(maxlen=COACT_HISTORY_MAX),
         }
+
+        def _enrich_sae_labels(sae_meta: dict[str, Any]) -> None:
+            np_model = sae_meta.get("neuronpedia_model")
+            np_source = sae_meta.get("neuronpedia_source")
+            if not np_model or not np_source:
+                return
+            missing_ids: list[int] = []
+            for bucket in (sae_meta.get("top_features") or [], sae_meta.get("hot_features") or []):
+                for feat in bucket:
+                    fid = int(feat["id"])
+                    cached = label_cache.get_cached(np_model, np_source, fid)
+                    if cached is not None:
+                        feat.setdefault("label", cached["label"])
+                        feat["url"] = cached["url"]
+                    elif "label" not in feat:
+                        missing_ids.append(fid)
+
+            if not missing_ids:
+                return
+
+            uniq = list(dict.fromkeys(missing_ids))[:16]
+
+            async def _bg_fetch() -> None:
+                try:
+                    resolved = await label_cache.fetch_missing(np_model, np_source, uniq)
+                    if resolved:
+                        await ws.send_text(
+                            json.dumps(
+                                {
+                                    "type": "sae_labels",
+                                    "neuronpedia_model": np_model,
+                                    "neuronpedia_source": np_source,
+                                    "labels": {str(k): v for k, v in resolved.items()},
+                                }
+                            )
+                        )
+                except Exception:  # noqa: BLE001
+                    pass
+
+            t = asyncio.create_task(_bg_fetch())
+            label_tasks.add(t)
+            t.add_done_callback(label_tasks.discard)
 
         async def _stop_active() -> None:
             nonlocal gen_task
@@ -229,6 +316,9 @@ def create_app(
                             if buf and buf[0].shape != item.neurons_u8.shape:
                                 buf.clear()
                             buf.append(item.neurons_u8)
+                        sae_meta = item.meta.get("sae")
+                        if isinstance(sae_meta, dict):
+                            _enrich_sae_labels(sae_meta)
                         await ws.send_bytes(pack_frame(item))
                     else:
                         await ws.send_text(json.dumps(item))
@@ -256,6 +346,11 @@ def create_app(
                     payload["type"] = "models_catalog"
                     await ws.send_text(json.dumps(payload))
 
+                elif cmd == "list_sae":
+                    payload = manager.sae_catalog_payload()
+                    payload["type"] = "sae_catalog"
+                    await ws.send_text(json.dumps(payload))
+
                 elif cmd == "load_model":
                     try:
                         spec = EngineSpec.from_payload(msg)
@@ -265,6 +360,7 @@ def create_app(
                     coact_buf["mlp"].clear()
                     coact_buf["residual"].clear()
                     steering.clear("all")
+                    sae_steering.clear()
 
                     async def _run_model_switch(target_spec: EngineSpec) -> None:
                         try:
@@ -278,6 +374,61 @@ def create_app(
                                 pass
 
                     asyncio.create_task(_run_model_switch(spec))
+
+                elif cmd == "load_sae":
+                    try:
+                        sae_spec = SAESpec.from_payload(msg)
+                    except ValueError as exc:
+                        await ws.send_text(
+                            json.dumps({"type": "sae_loading", "status": "error", "message": str(exc)})
+                        )
+                        continue
+                    sae_steering.clear()
+
+                    async def _run_sae_load(target_sae: SAESpec) -> None:
+                        try:
+                            await manager.load_sae(target_sae)
+                        except Exception as exc:  # noqa: BLE001
+                            try:
+                                await ws.send_text(
+                                    json.dumps(
+                                        {"type": "sae_loading", "status": "error", "message": str(exc)}
+                                    )
+                                )
+                            except Exception:  # noqa: BLE001
+                                pass
+
+                    asyncio.create_task(_run_sae_load(sae_spec))
+
+                elif cmd == "unload_sae":
+                    sae_steering.clear()
+                    try:
+                        await manager.unload_sae()
+                        await ws.send_text(
+                            json.dumps({"type": "sae_steering_state", "summary": sae_steering.summary()})
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        await ws.send_text(json.dumps({"type": "error", "message": str(exc)}))
+
+                elif cmd == "steer_sae":
+                    op = str(msg.get("op", "set")).lower()
+                    try:
+                        if op == "clear":
+                            summary = sae_steering.clear()
+                        elif op == "remove":
+                            summary = sae_steering.remove_feature(int(msg.get("feature_id", -1)))
+                        else:
+                            summary = sae_steering.set_feature(
+                                int(msg.get("feature_id", -1)),
+                                mode=str(msg.get("mode", "boost")),
+                                strength=float(msg.get("strength", 15.0)),
+                                label=str(msg.get("label", "")),
+                            )
+                        await ws.send_text(
+                            json.dumps({"type": "sae_steering_state", "summary": summary})
+                        )
+                    except ValueError as exc:
+                        await ws.send_text(json.dumps({"type": "error", "message": str(exc)}))
 
                 elif cmd == "generate":
                     if manager.is_loading or manager.engine is None:
@@ -296,7 +447,7 @@ def create_app(
                     raw_source = msg.get("source", "mlp")
                     valid_source = (
                         raw_source
-                        if raw_source in ("mlp", "residual", "experts", "logit_lens")
+                        if raw_source in ("mlp", "residual", "experts", "logit_lens", "sae")
                         else "mlp"
                     )
                     raw_norm = msg.get("norm_mode", "delta")
@@ -307,6 +458,7 @@ def create_app(
                         logit_lens=bool(msg.get("logit_lens", True)),
                         max_tps=max(0.0, float(msg.get("max_tps", 0.0))),
                         steering=steering,
+                        sae_steering=sae_steering,
                     )
                     cfg = GenerationConfig(
                         prompt=str(msg.get("prompt", "Explain how transformer attention works.")),
@@ -343,7 +495,7 @@ def create_app(
                     controls.wake()
 
                 elif cmd == "config":
-                    if "source" in msg and msg["source"] in ("mlp", "residual", "experts", "logit_lens"):
+                    if "source" in msg and msg["source"] in ("mlp", "residual", "experts", "logit_lens", "sae"):
                         controls.source = msg["source"]
                     if "norm_mode" in msg and msg["norm_mode"] in ("delta", "raw"):
                         controls.norm_mode = msg["norm_mode"]

@@ -9,6 +9,7 @@ import { AttentionArcRenderer } from "/static/attention_arcs.js";
 import { LogitLensRenderer, drawLensSparkline, formatLensToken } from "/static/logit_lens.js";
 import { MoERoutingRenderer } from "/static/moe_viz.js";
 import { decodeBinaryFrame } from "/static/protocol.js";
+import { SAERenderer } from "/static/sae_viz.js";
 import { NeuronWebGLRenderer, STEER_CODE } from "/static/webgl_neurons.js";
 
 const MAX_HISTORY = 256;
@@ -80,13 +81,21 @@ const state = {
   hasLogitLens: true,
   hasTopology: true,
   hasSteering: true,
+  hasSae: false,
+  saeInfo: null,
+  saeLoading: false,
+  saeCatalog: null,
+  saeDisplay: "concepts", // "concepts" | "timeline"
+  pinnedSaeFeature: null, // number | null
+  saeSteerMap: new Map(), // feature_id -> { mode, strength, label }
+  saeLabelMap: new Map(), // feature_id -> { label, url }
   streaming: false,
   stopPending: false,
   paused: false,
   followLive: true,
   viewMode: "2d",         // "2d" | "3d"
   autoOrbit: false,
-  source: "mlp",          // "experts" | "mlp" | "residual" | "logit_lens"
+  source: "mlp",          // "experts" | "mlp" | "residual" | "logit_lens" | "sae"
   prevNonLensSource: "mlp",
   normMode: "delta",      // "delta" | "raw"
   topologyMode: "index",  // "index" | "weights" | "coact"
@@ -126,6 +135,7 @@ const state = {
 const $ = (id) => document.getElementById(id);
 const modelBadge = $("model-badge");
 const btnModels = $("btn-models");
+const btnSaeModal = $("btn-sae-modal");
 const modelModalBackdrop = $("model-modal-backdrop");
 const btnCloseModels = $("btn-close-models");
 const modelHwBadge = $("model-hw-badge");
@@ -136,6 +146,19 @@ const customModelId = $("custom-model-id");
 const customModelDtype = $("custom-model-dtype");
 const customModel4bit = $("custom-model-4bit");
 const btnLoadCustomModel = $("btn-load-custom-model");
+const saeModalBackdrop = $("sae-modal-backdrop");
+const btnCloseSae = $("btn-close-sae");
+const btnUnloadSae = $("btn-unload-sae");
+const saeActiveBadge = $("sae-active-badge");
+const saeModalStatus = $("sae-modal-status");
+const saePresetsGrid = $("sae-presets-grid");
+const customSaeForm = $("custom-sae-form");
+const customSaeRepo = $("custom-sae-repo");
+const customSaeFile = $("custom-sae-file");
+const customSaeLayer = $("custom-sae-layer");
+const customSaeNpModel = $("custom-sae-np-model");
+const customSaeNpSource = $("custom-sae-np-source");
+const btnLoadCustomSae = $("btn-load-custom-sae");
 const btnGenerate = $("btn-generate");
 const statTps = $("stat-tps");
 const statMs = $("stat-ms");
@@ -167,13 +190,16 @@ const layerRailTrack = $("layer-rail-track");
 const neuronCanvas = $("neuron-canvas");
 const moeCanvas = $("moe-canvas");
 const lensCanvas = $("lens-canvas");
+const saeCanvas = $("sae-canvas");
 const viewModeGroup = $("view-mode-group");
 const btnAutoOrbit = $("btn-auto-orbit");
 const btnSourceExperts = $("btn-source-experts");
 const btnSourceMlp = $("btn-source-mlp");
 const btnSourceLens = $("btn-source-lens");
+const btnSourceSae = $("btn-source-sae");
 const moeDisplayGroup = $("moe-display-group");
 const lensDisplayGroup = $("lens-display-group");
+const saeDisplayGroup = $("sae-display-group");
 const lensMetricSelect = $("lens-metric-select");
 const topologyGroup = $("topology-group");
 const normGroup = $("norm-group");
@@ -216,6 +242,14 @@ const moeEntropyVal = $("moe-entropy-val");
 const moeEntropyBar = $("moe-entropy-bar");
 const moeTurnoverVal = $("moe-turnover-val");
 const moeTurnoverBar = $("moe-turnover-bar");
+const saeTelemetryBox = $("sae-telemetry-box");
+const saeL0Val = $("sae-l0-val");
+const saeL0Bar = $("sae-l0-bar");
+const saeFveVal = $("sae-fve-val");
+const saeFveBar = $("sae-fve-bar");
+const saeSteerStrip = $("sae-steer-strip");
+const saeSteerLabel = $("sae-steer-label");
+const btnClearSaeSteer = $("btn-clear-sae-steer");
 const pinnedExpertBar = $("pinned-expert-bar");
 const pinnedExpertLabel = $("pinned-expert-label");
 const btnClearExpert = $("btn-clear-expert");
@@ -287,6 +321,14 @@ function formatMoEWeight(w, moe, rowWeights) {
 }
 
 function defaultHudText() {
+  if (state.source === "sae") {
+    if (!state.hasSae) {
+      return "No SAE attached · Click SAE ▾ in top bar (or canvas) to load Gemma Scope 2 or Toy SAE";
+    }
+    return state.saeDisplay === "timeline"
+      ? "SAE Concept Timeline · Click cell to scrub & pin · Steer via + / − / 0 in inspector"
+      : "SAE Active Concepts · Click concept to pin tokens · Steer via + / − / 0 in inspector";
+  }
   if (state.source === "logit_lens") {
     return state.lensDisplay === "grid"
       ? "Token × Layer Logit Lens · Scroll to zoom · Drag to pan · Click any cell to scrub & solo layer"
@@ -417,6 +459,35 @@ const lensRenderer = new LogitLensRenderer(lensCanvas, {
   },
 });
 
+const saeRenderer = new SAERenderer(saeCanvas, {
+  onHover: (hit) => {
+    if (!hit) {
+      neuronHud.textContent = defaultHudText();
+      return;
+    }
+    const tokPart = hit.tokenText ? ` · "${formatLensToken(hit.tokenText)}"` : "";
+    neuronHud.textContent =
+      `SAE #${hit.featureId} · ${hit.label} · act=${Number(hit.act || 0).toFixed(2)}${tokPart}`;
+  },
+  onSelectFeature: (fid, label) => {
+    if (state.pinnedSaeFeature === fid) {
+      setPinnedSaeFeature(null);
+    } else {
+      setPinnedSaeFeature(fid, label);
+    }
+  },
+  onSelectFrame: (frameIdx) => {
+    state.followLive = false;
+    btnLive.classList.remove("active");
+    showFrameAt(frameIdx, false);
+  },
+  onOpenSaeModal: () => {
+    openSaeModal();
+  },
+});
+saeRenderer.steeredFeatures = state.saeSteerMap;
+saeRenderer.labelMap = state.saeLabelMap;
+
 const attnRenderer = new AttentionArcRenderer({
   arcCanvas: $("arc-canvas"),
   tokenRail: $("token-rail"),
@@ -460,7 +531,11 @@ function setConnStatus(status, label) {
 
 function updateLegend() {
   const cmap = colormapSelect.value;
-  if (state.source === "logit_lens") {
+  if (state.source === "sae") {
+    legendBar.style.background = "linear-gradient(90deg, #0e2c4a, #38e8ff, #ffbe3c)";
+    legendLo.textContent = "0.0";
+    legendHi.textContent = "Peak";
+  } else if (state.source === "logit_lens") {
     if (state.lensDisplay === "grid" && state.lensMetric === "entropy") {
       legendBar.style.background = "linear-gradient(90deg, #24e0c4, #6276e8, #2a1654)";
       legendLo.textContent = "Sharp";
@@ -503,7 +578,9 @@ function syncLayerRailViewport() {
 
 function syncSourceAndNormButtons(frame) {
   const inNeuronView =
-    state.source !== "logit_lens" && !(state.isMoE && state.source === "experts");
+    state.source !== "logit_lens" &&
+    state.source !== "sae" &&
+    !(state.isMoE && state.source === "experts");
   const hasFrame = Boolean(frame && frame.meta);
   const capturedSrc = hasFrame ? getFrameNeuronSource(frame.meta) : null;
   const capturedNorm = hasFrame ? frame.meta.norm_mode || "delta" : null;
@@ -543,7 +620,12 @@ function stopOrbitLoop() {
 }
 
 function tickOrbit(ts) {
-  if (!state.autoOrbit || state.viewMode !== "3d" || state.source === "logit_lens") {
+  if (
+    !state.autoOrbit ||
+    state.viewMode !== "3d" ||
+    state.source === "logit_lens" ||
+    state.source === "sae"
+  ) {
     stopOrbitLoop();
     return;
   }
@@ -572,7 +654,12 @@ function setAutoOrbit(enabled) {
   if (btnAutoOrbit) {
     btnAutoOrbit.classList.toggle("active", state.autoOrbit);
   }
-  if (state.autoOrbit && state.viewMode === "3d" && state.source !== "logit_lens") {
+  if (
+    state.autoOrbit &&
+    state.viewMode === "3d" &&
+    state.source !== "logit_lens" &&
+    state.source !== "sae"
+  ) {
     if (_orbitRaf === null && typeof requestAnimationFrame === "function") {
       _orbitLastTs = 0;
       _orbitRaf = requestAnimationFrame(tickOrbit);
@@ -722,7 +809,9 @@ function recomputeLocalSteerSummary() {
 function syncSteeringUI() {
   const count = state.steerSummary.active_count || 0;
   const showingNeurons =
-    state.source !== "logit_lens" && !(state.isMoE && state.source === "experts");
+    state.source !== "logit_lens" &&
+    state.source !== "sae" &&
+    !(state.isMoE && state.source === "experts");
 
   if (btnBrushToggle) {
     btnBrushToggle.classList.toggle("active", state.brushEnabled && showingNeurons);
@@ -824,32 +913,80 @@ function clearSteering(target = "all") {
   sendJson({ type: "steer", op: "clear", target });
 }
 
-function syncPrimaryCanvasVisibility() {
-  const showingLens = state.source === "logit_lens";
-  const showingExperts = !showingLens && state.isMoE && state.source === "experts";
-  const showingNeurons = !showingLens && !showingExperts;
+function syncSaeBadge() {
+  const info = state.saeInfo;
+  const attached = Boolean(state.hasSae && info);
+  if (btnSaeModal) {
+    btnSaeModal.classList.toggle("attached", attached);
+    btnSaeModal.textContent = attached ? `SAE · L${info.layer}` : "SAE ▾";
+    btnSaeModal.title = attached
+      ? `Attached: ${info.sae_id} (Layer L${info.layer}, ${(info.d_sae || 0).toLocaleString()} features) — click to switch or detach`
+      : "Attach or manage a Sparse Autoencoder (Gemma Scope 2 / Gemma Scope / Toy SAE)";
+  }
+  if (btnSourceSae) {
+    btnSourceSae.classList.toggle("attached", attached);
+  }
+  if (saeActiveBadge) {
+    saeActiveBadge.textContent = attached
+      ? `${info.sae_id} · L${info.layer} · ${(info.d_sae || 0).toLocaleString()}F`
+      : "No SAE attached";
+  }
+  if (btnUnloadSae) {
+    btnUnloadSae.classList.toggle("hidden", !attached);
+  }
+}
 
+function syncPrimaryCanvasVisibility() {
+  const showingSae = state.source === "sae";
+  const showingLens = !showingSae && state.source === "logit_lens";
+  const showingExperts = !showingSae && !showingLens && state.isMoE && state.source === "experts";
+  const showingNeurons = !showingSae && !showingLens && !showingExperts;
+
+  if (saeCanvas) saeCanvas.classList.toggle("hidden", !showingSae);
   lensCanvas.classList.toggle("hidden", !showingLens);
   moeCanvas.classList.toggle("hidden", !showingExperts);
   neuronCanvas.classList.toggle("hidden", !showingNeurons);
 
-  viewModeGroup.classList.toggle("hidden", showingLens);
+  viewModeGroup.classList.toggle("hidden", showingLens || showingSae);
   if (btnAutoOrbit) {
-    btnAutoOrbit.classList.toggle("hidden", showingLens || state.viewMode !== "3d");
+    btnAutoOrbit.classList.toggle("hidden", showingLens || showingSae || state.viewMode !== "3d");
   }
   moeDisplayGroup.classList.toggle("hidden", !showingExperts);
   lensDisplayGroup.classList.toggle("hidden", !showingLens);
+  if (saeDisplayGroup) saeDisplayGroup.classList.toggle("hidden", !showingSae);
   lensMetricSelect.classList.toggle("hidden", !(showingLens && state.lensDisplay === "grid"));
   if (topologyGroup) {
     topologyGroup.classList.toggle("hidden", !showingNeurons || !state.hasTopology);
   }
   normGroup.classList.toggle("hidden", !showingNeurons);
-  colormapSelect.classList.toggle("hidden", showingLens);
-  gainSliderWrap.classList.toggle("hidden", showingLens);
+  colormapSelect.classList.toggle("hidden", showingLens || showingSae);
+  gainSliderWrap.classList.toggle("hidden", showingLens || showingSae);
   gateSliderWrap.classList.toggle("hidden", !showingNeurons);
-  trailSliderWrap.classList.toggle("hidden", showingLens);
+  trailSliderWrap.classList.toggle("hidden", showingLens || showingSae);
   if (btnBrushToggle) {
     btnBrushToggle.classList.toggle("hidden", !showingNeurons || !state.hasSteering);
+  }
+
+  // Sync inspector header & telemetry cards for SAE vs MoE vs Dense
+  if (showingSae) {
+    inspectorPanelTitle.textContent = "SAE CONCEPTS & STEERING";
+    inspectorPanelHint.classList.add("hidden");
+    moeInspectorTabs.classList.add("hidden");
+    moeTelemetryBox.classList.add("hidden");
+    if (saeTelemetryBox) saeTelemetryBox.classList.remove("hidden");
+  } else {
+    if (saeTelemetryBox) saeTelemetryBox.classList.add("hidden");
+    if (state.isArt || state.isMoE) {
+      inspectorPanelTitle.textContent = "MOE TELEMETRY";
+      inspectorPanelHint.classList.add("hidden");
+      moeInspectorTabs.classList.remove("hidden");
+      moeTelemetryBox.classList.remove("hidden");
+    } else {
+      inspectorPanelTitle.textContent = "TOP FIRING NEURONS";
+      inspectorPanelHint.classList.remove("hidden");
+      moeInspectorTabs.classList.add("hidden");
+      moeTelemetryBox.classList.add("hidden");
+    }
   }
 
   layerRail.classList.toggle("moe-aligned", showingExperts && state.viewMode === "2d");
@@ -857,7 +994,12 @@ function syncPrimaryCanvasVisibility() {
   syncLayerRailViewport();
   syncSteeringUI();
 
-  if (showingLens) {
+  if (showingSae) {
+    primaryPanelTitle.textContent =
+      state.saeDisplay === "timeline"
+        ? "SAE CONCEPT TIMELINE · TOKEN × FEATURE"
+        : "SAE FEATURES · ACTIVE CONCEPTS";
+  } else if (showingLens) {
     primaryPanelTitle.textContent =
       state.lensDisplay === "grid" ? "LOGIT LENS · TOKEN × LAYER MATRIX" : "LIVE LOGIT LENS · LAYER CASCADE";
   } else if (showingExperts) {
@@ -877,7 +1019,9 @@ function syncPrimaryCanvasVisibility() {
 
   updateLegend();
   neuronHud.textContent = defaultHudText();
-  if (showingLens) {
+  if (showingSae) {
+    saeRenderer.resize();
+  } else if (showingLens) {
     lensRenderer.resize();
   } else if (showingExperts) {
     moeRenderer.resize();
@@ -887,7 +1031,7 @@ function syncPrimaryCanvasVisibility() {
 }
 
 function setSource(src, notifyServer = true) {
-  if (src !== "logit_lens") {
+  if (src !== "logit_lens" && src !== "sae") {
     state.prevNonLensSource = src;
   }
   state.source = src;
@@ -909,6 +1053,9 @@ function setSource(src, notifyServer = true) {
       sendJson({ type: "topology", mode: "weights", source: src });
     }
     showFrameAt(state.viewIndex, false);
+  } else if (src === "sae") {
+    renderSAEInspector(null);
+    saeRenderer.render();
   } else if (src === "mlp" || src === "residual") {
     syncSteeringOverlayToRenderer(src);
     if (state.topologyMode !== "index") {
@@ -957,7 +1104,10 @@ function resetSessionForModelSwitch() {
   state.followLive = true;
   state.selectedLayer = -1;
   state.pinnedExpert = null;
+  state.pinnedSaeFeature = null;
   state.pinnedTokenSet.clear();
+  state.saeSteerMap.clear();
+  state.saeLabelMap.clear();
   state.promptTokens = [];
   state.allTokens = [];
   state.frames = [];
@@ -988,9 +1138,12 @@ function resetSessionForModelSwitch() {
   neuronRenderer.setPermutation(null);
   moeRenderer.reset();
   lensRenderer.setState([], -1);
+  saeRenderer.pinnedFeature = null;
+  saeRenderer.setState([], -1);
   attnRenderer.setPromptTokens([]);
   syncTopologyButtons();
   syncSteeringUI();
+  syncSaeSteerStrip();
   updateTransportButtons();
 }
 
@@ -1002,6 +1155,7 @@ function populateModelSelectors(info) {
       prevModel.mode !== info.mode ||
       prevModel.n_layers !== info.n_layers ||
       prevModel.is_moe !== info.is_moe);
+  const isInitialOrSwitch = prevModel === null || isSwitch;
 
   if (isSwitch) {
     resetSessionForModelSwitch();
@@ -1013,12 +1167,22 @@ function populateModelSelectors(info) {
   state.hasLogitLens = info.has_logit_lens !== false;
   state.hasTopology = info.has_topology !== false;
   state.hasSteering = info.has_steering !== false;
+  state.hasSae = Boolean(info.has_sae && info.sae);
+  state.saeInfo = info.sae || null;
+  saeRenderer.activeSaeInfo = state.saeInfo;
+  if (!state.hasSae) {
+    state.saeSteerMap.clear();
+  }
+  syncSaeBadge();
+  syncSaeSteerStrip();
   btnSourceLens.classList.toggle("hidden", !state.hasLogitLens);
 
-  // Reset cached topologies & steering overlays when model dimensions change
-  state.topologies.weights = { mlp: null, residual: null };
-  state.topologies.coact = { mlp: null, residual: null };
-  state.steerOverlays = { mlp: null, residual: null };
+  if (isInitialOrSwitch) {
+    // Reset cached topologies & steering overlays when model dimensions change
+    state.topologies.weights = { mlp: null, residual: null };
+    state.topologies.coact = { mlp: null, residual: null };
+    state.steerOverlays = { mlp: null, residual: null };
+  }
 
   if (state.isArt) {
     modelBadge.textContent =
@@ -1030,28 +1194,28 @@ function populateModelSelectors(info) {
     btnSourceExperts.classList.remove("hidden");
     btnSourceExperts.textContent = "MoE Constellations";
     btnSourceMlp.textContent = "3D Hologram";
-    inspectorPanelTitle.textContent = "MOE TELEMETRY";
-    inspectorPanelHint.classList.add("hidden");
-    moeInspectorTabs.classList.remove("hidden");
-    moeTelemetryBox.classList.remove("hidden");
 
     moeRenderer.nLayers = info.n_layers;
     moeRenderer.nExperts = info.n_experts;
     moeRenderer.topK = info.moe_top_k;
     moeRenderer.moeLayers = info.moe_layers || [];
-    neuronDimsLabel.textContent = `${info.n_layers}L × ${(info.mlp_dim || 0).toLocaleString()}V · HOLOGRAM`;
+    if (state.source !== "sae") {
+      neuronDimsLabel.textContent = `${info.n_layers}L × ${(info.mlp_dim || 0).toLocaleString()}V · HOLOGRAM`;
+    }
 
-    configurePresetsForModel(true, true);
-    state.maxTps = 24;
-    if (speedSelect) speedSelect.value = "24";
-    neuronRenderer.trail = 0.65;
-    moeRenderer.trail = 0.65;
-    const trailEl = $("trail-slider");
-    if (trailEl) trailEl.value = "0.65";
+    if (isInitialOrSwitch) {
+      configurePresetsForModel(true, true);
+      state.maxTps = 24;
+      if (speedSelect) speedSelect.value = "24";
+      neuronRenderer.trail = 0.65;
+      moeRenderer.trail = 0.65;
+      const trailEl = $("trail-slider");
+      if (trailEl) trailEl.value = "0.65";
 
-    setSource("mlp", false);
-    setViewMode("3d");
-    setAutoOrbit(true);
+      setSource("mlp", false);
+      setViewMode("3d");
+      setAutoOrbit(true);
+    }
   } else if (state.isMoE) {
     const sharedTag = info.has_shared_expert ? "+S" : "";
     modelBadge.textContent =
@@ -1063,23 +1227,23 @@ function populateModelSelectors(info) {
     btnSourceExperts.classList.remove("hidden");
     btnSourceExperts.textContent = "MoE Experts";
     btnSourceMlp.textContent = "MoE MLP";
-    inspectorPanelTitle.textContent = "MOE TELEMETRY";
-    inspectorPanelHint.classList.add("hidden");
-    moeInspectorTabs.classList.remove("hidden");
-    moeTelemetryBox.classList.remove("hidden");
 
     moeRenderer.nLayers = info.n_layers;
     moeRenderer.nExperts = info.n_experts;
     moeRenderer.topK = info.moe_top_k;
     moeRenderer.moeLayers = info.moe_layers || [];
-    neuronDimsLabel.textContent = `${info.n_layers}L × ${info.n_experts}E · Top-${info.moe_top_k}`;
+    if (state.source !== "sae") {
+      neuronDimsLabel.textContent = `${info.n_layers}L × ${info.n_experts}E · Top-${info.moe_top_k}`;
+    }
 
     if (isSwitch) {
       setAutoOrbit(false);
       setViewMode("2d");
     }
-    configurePresetsForModel(true, false);
-    setSource("experts", false);
+    if (isInitialOrSwitch) {
+      configurePresetsForModel(true, false);
+      setSource("experts", false);
+    }
   } else {
     const totalN = (info.total_mlp_neurons || info.n_layers * info.mlp_dim || 0).toLocaleString();
     modelBadge.textContent = `${info.model_id} · ${info.n_layers}L · ${info.n_heads}H · ${info.device.toUpperCase()}`;
@@ -1089,19 +1253,31 @@ function populateModelSelectors(info) {
 
     btnSourceExperts.classList.add("hidden");
     btnSourceMlp.textContent = "MLP SwiGLU";
-    inspectorPanelTitle.textContent = "TOP FIRING NEURONS";
-    inspectorPanelHint.classList.remove("hidden");
-    moeInspectorTabs.classList.add("hidden");
-    moeTelemetryBox.classList.add("hidden");
-    pinnedExpertBar.classList.add("hidden");
-    neuronDimsLabel.textContent = `${info.n_layers}L × ${(info.mlp_dim || 0).toLocaleString()}N`;
+    if (state.source !== "sae") {
+      neuronDimsLabel.textContent = `${info.n_layers}L × ${(info.mlp_dim || 0).toLocaleString()}N`;
+    }
 
     if (isSwitch) {
       setAutoOrbit(false);
       setViewMode("2d");
       configurePresetsForModel(false, false);
     }
-    setSource("mlp", false);
+    if (isInitialOrSwitch) {
+      setSource("mlp", false);
+    }
+  }
+
+  if (!isInitialOrSwitch) {
+    syncPrimaryCanvasVisibility();
+    if (state.source === "sae") {
+      const curFrame =
+        state.viewIndex >= 0 && state.viewIndex < state.frames.length
+          ? state.frames[state.viewIndex]
+          : null;
+      renderSAEInspector(curFrame);
+      saeRenderer.render();
+    }
+    return;
   }
 
   // Populate layer dropdown
@@ -1167,7 +1343,7 @@ function setSelectedLayer(layer) {
   if (state.viewIndex >= 0 && state.frames[state.viewIndex]) {
     const curFrame = state.frames[state.viewIndex];
     renderLogits(curFrame);
-    if (state.isMoE) {
+    if (state.isMoE && state.source !== "sae") {
       renderMoEInspector(curFrame);
     }
   }
@@ -1192,6 +1368,10 @@ function computePinnedExpertHits(pinned) {
 function setPinnedExpert(pinned, syncLayer = false) {
   state.pinnedExpert = pinned;
   moeRenderer.pinnedExpert = pinned;
+  if (pinned) {
+    state.pinnedSaeFeature = null;
+    saeRenderer.pinnedFeature = null;
+  }
   state.pinnedTokenSet = computePinnedExpertHits(pinned);
 
   if (pinned) {
@@ -1205,7 +1385,7 @@ function setPinnedExpert(pinned, syncLayer = false) {
     if (syncLayer) {
       setSelectedLayer(pinned.layer);
     }
-  } else {
+  } else if (state.pinnedSaeFeature === null) {
     pinnedExpertBar.classList.add("hidden");
     transcriptHint.textContent = "Click any token to inspect";
   }
@@ -1215,7 +1395,69 @@ function setPinnedExpert(pinned, syncLayer = false) {
   if (state.viewIndex >= 0 && state.frames[state.viewIndex]) {
     const curFrame = state.frames[state.viewIndex];
     renderTranscript(curFrame.meta.token_index);
-    if (state.isMoE) renderMoEInspector(curFrame);
+    if (state.isMoE && state.source !== "sae") renderMoEInspector(curFrame);
+  }
+}
+
+function resolveSaeLabel(featureId, fallbackLabel = "") {
+  const cached = state.saeLabelMap.get(Number(featureId));
+  if (cached && cached.label) return cached.label;
+  if (fallbackLabel) return fallbackLabel;
+  return `Feature #${featureId}`;
+}
+
+function resolveSaeUrl(featureId, fallbackUrl = "") {
+  const cached = state.saeLabelMap.get(Number(featureId));
+  if (cached && cached.url) return cached.url;
+  return fallbackUrl || "";
+}
+
+function computePinnedSaeHits(featureId) {
+  const hits = new Set();
+  if (featureId === null || featureId === undefined) return hits;
+  const fid = Number(featureId);
+  for (const f of state.frames) {
+    const sae = f.meta && f.meta.sae;
+    if (!sae || !Array.isArray(sae.top_features)) continue;
+    for (const item of sae.top_features) {
+      if (Number(item.id) === fid) {
+        hits.add(f.meta.token_index);
+        break;
+      }
+    }
+  }
+  return hits;
+}
+
+function setPinnedSaeFeature(featureId, label = "") {
+  const nextId = featureId === null || featureId === undefined ? null : Number(featureId);
+  state.pinnedSaeFeature = nextId;
+  saeRenderer.pinnedFeature = nextId;
+  if (nextId !== null) {
+    state.pinnedExpert = null;
+    moeRenderer.pinnedExpert = null;
+  }
+  state.pinnedTokenSet = computePinnedSaeHits(nextId);
+
+  if (nextId !== null) {
+    const total = Math.max(1, state.frames.length);
+    const count = state.pinnedTokenSet.size;
+    const pct = Math.round((100.0 * count) / total);
+    const shortLbl = resolveSaeLabel(nextId, label).slice(0, 30);
+    pinnedExpertLabel.textContent = `SAE #${nextId} (${shortLbl}) · ${count}/${total} tok (${pct}%)`;
+    pinnedExpertBar.classList.remove("hidden");
+    transcriptHint.textContent = `Highlighted: SAE #${nextId} (${count} hits)`;
+  } else if (!state.pinnedExpert) {
+    pinnedExpertBar.classList.add("hidden");
+    transcriptHint.textContent = "Click any token to inspect";
+  }
+
+  attnRenderer.setHighlightedTokens(state.pinnedTokenSet);
+  saeRenderer.render();
+  if (state.viewIndex >= 0 && state.frames[state.viewIndex]) {
+    const curFrame = state.frames[state.viewIndex];
+    renderTranscript(curFrame.meta.token_index);
+    if (state.source === "sae") renderSAEInspector(curFrame);
   }
 }
 
@@ -1320,6 +1562,7 @@ function updateLayerRail(frame) {
     return;
   }
 
+  const saeLayer = state.source === "sae" && m.sae ? Number(m.sae.layer) : -1;
   const layerStats = m.layer_stats;
   if (!layerStats || !layerStats.length) return;
   let maxL2 = 1e-4;
@@ -1328,14 +1571,16 @@ function updateLayerRail(frame) {
   }
   for (let i = 0; i < Math.min(bars.length, layerStats.length); i++) {
     bars[i].classList.remove("dense-layer");
+    bars[i].classList.toggle("crystallize-mark", saeLayer >= 0 && i === saeLayer);
     const fill = bars[i].querySelector(".layer-energy-fill");
     if (fill) {
       fill.classList.remove("moe-fill");
-      fill.classList.remove("lens-fill");
+      fill.classList.toggle("lens-fill", saeLayer >= 0 && i === saeLayer);
       const pct = Math.max(6, Math.round((layerStats[i].l2 / maxL2) * 100));
       fill.style.width = `${pct}%`;
     }
-    bars[i].title = `Layer L${i}: L2=${layerStats[i].l2}, peak=${layerStats[i].peak}, active=${layerStats[i].active_pct}%`;
+    const saeNote = saeLayer >= 0 && i === saeLayer ? " · [SAE HOOKED]" : "";
+    bars[i].title = `Layer L${i}: L2=${layerStats[i].l2}, peak=${layerStats[i].peak}, active=${layerStats[i].active_pct}%${saeNote}`;
   }
 }
 
@@ -1697,6 +1942,153 @@ function renderTranscript(activeTokenIndex) {
   }
 }
 
+function syncSaeSteerStrip() {
+  if (!saeSteerStrip || !saeSteerLabel) return;
+  const count = state.saeSteerMap.size;
+  saeSteerStrip.classList.toggle("hidden", count === 0);
+  if (count > 0) {
+    const parts = [];
+    for (const [fid, entry] of state.saeSteerMap.entries()) {
+      const sym = entry.mode === "boost" ? "+" : entry.mode === "suppress" ? "−" : "0";
+      parts.push(`${sym}#${fid}`);
+      if (parts.length >= 3) break;
+    }
+    const more = count > 3 ? ` +${count - 3}` : "";
+    saeSteerLabel.textContent = `SAE Steer (${count}): ${parts.join(", ")}${more}`;
+  }
+  if (state.source === "sae" && state.viewIndex >= 0 && state.frames[state.viewIndex]) {
+    const sae = state.frames[state.viewIndex].meta && state.frames[state.viewIndex].meta.sae;
+    if (sae) {
+      const fvePct = typeof sae.fve === "number" ? `${(sae.fve * 100).toFixed(1)}%` : "—";
+      const steerCue = count > 0 ? ` · STEERED (${count}F)` : "";
+      neuronDimsLabel.textContent =
+        `L${String(sae.layer).padStart(2, "0")} · ${(sae.d_sae || 0).toLocaleString()}F · L0=${sae.l0 ?? 0} · FVE ${fvePct}${steerCue}`;
+    }
+  }
+}
+
+function renderSAEInspector(frame) {
+  const m = frame && frame.meta ? frame.meta : null;
+  const sae = m && m.sae ? m.sae : null;
+  syncSaeSteerStrip();
+
+  if (!sae) {
+    if (saeL0Val) saeL0Val.textContent = "—";
+    if (saeL0Bar) saeL0Bar.style.width = "0%";
+    if (saeFveVal) saeFveVal.textContent = "—";
+    if (saeFveBar) saeFveBar.style.width = "0%";
+    spikesList.innerHTML = "";
+    const note = document.createElement("div");
+    note.className = "placeholder-note";
+    note.style.padding = "10px 6px";
+    if (state.hasSae && state.saeInfo) {
+      note.innerHTML = `SAE <strong>${escapeHtml(state.saeInfo.sae_id)}</strong> (L${state.saeInfo.layer}) is attached. Press <strong>Generate</strong> to inspect live concepts.`;
+    } else {
+      note.innerHTML =
+        'No Sparse Autoencoder attached. Click <strong>SAE ▾</strong> in the top bar to attach Gemma Scope 2, Gemma Scope, or a Toy SAE.';
+    }
+    spikesList.appendChild(note);
+    return;
+  }
+
+  const l0 = Number(sae.l0 ?? 0);
+  const fve = Number(sae.fve ?? 0);
+  if (saeL0Val) saeL0Val.textContent = `${l0} / ${(sae.d_sae || 0).toLocaleString()}`;
+  if (saeL0Bar) saeL0Bar.style.width = `${Math.max(4, Math.min(100, Math.round((l0 / 160) * 100)))}%`;
+  if (saeFveVal) saeFveVal.textContent = `${(fve * 100).toFixed(1)}%`;
+  if (saeFveBar) saeFveBar.style.width = `${Math.max(0, Math.min(100, Math.round(fve * 100)))}%`;
+
+  const feats = Array.isArray(sae.top_features) ? sae.top_features : [];
+  spikesList.innerHTML = "";
+  if (!feats.length) {
+    const note = document.createElement("div");
+    note.className = "placeholder-note";
+    note.style.padding = "8px 6px";
+    note.textContent = "No active SAE concepts above threshold for this token.";
+    spikesList.appendChild(note);
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const item of feats.slice(0, 12)) {
+    const fid = Number(item.id);
+    const label = resolveSaeLabel(fid, item.label || "");
+    const npUrl = resolveSaeUrl(fid, item.url || "");
+    const isPinned = state.pinnedSaeFeature === fid;
+    const steer = state.saeSteerMap.get(fid);
+
+    const row = document.createElement("div");
+    row.className = `sae-concept-row${isPinned ? " pinned" : ""}`;
+    row.dataset.featureId = String(fid);
+
+    const topDiv = document.createElement("div");
+    topDiv.className = "sae-concept-top";
+    topDiv.innerHTML = `
+      <span class="sae-concept-id">#${fid}</span>
+      <span class="sae-concept-val">${Number(item.act || 0).toFixed(2)}</span>
+    `;
+    topDiv.title = "Click to pin this concept across LIVE OUTPUT and Attention Arcs";
+    topDiv.style.cursor = "pointer";
+    topDiv.addEventListener("click", () => {
+      if (state.pinnedSaeFeature === fid) {
+        setPinnedSaeFeature(null);
+      } else {
+        setPinnedSaeFeature(fid, label);
+      }
+    });
+
+    const lblDiv = document.createElement("div");
+    lblDiv.className = "sae-concept-label";
+    lblDiv.textContent = label;
+    lblDiv.title = label;
+    lblDiv.style.cursor = "pointer";
+    lblDiv.addEventListener("click", () => {
+      if (state.pinnedSaeFeature === fid) {
+        setPinnedSaeFeature(null);
+      } else {
+        setPinnedSaeFeature(fid, label);
+      }
+    });
+
+    const actRow = document.createElement("div");
+    actRow.className = "sae-concept-actions";
+
+    const mkSteerBtn = (mode, text, cls, title) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `sae-steer-btn${steer && steer.mode === mode ? ` ${cls}` : ""}`;
+      b.textContent = text;
+      b.title = title;
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleSaeSteering(fid, mode, label);
+      });
+      return b;
+    };
+
+    actRow.appendChild(mkSteerBtn("boost", "+ Boost", "active-boost", "Inject +15·W_dec[f] into the residual stream"));
+    actRow.appendChild(mkSteerBtn("suppress", "− Suppress", "active-suppress", "Subtract 15·W_dec[f] from the residual stream"));
+    actRow.appendChild(mkSteerBtn("ablate", "0 Ablate", "active-ablate", "Clamp this SAE concept to zero on every forward pass"));
+
+    if (npUrl) {
+      const link = document.createElement("a");
+      link.className = "sae-np-link";
+      link.href = npUrl;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = "Neuronpedia ↗";
+      link.addEventListener("click", (e) => e.stopPropagation());
+      actRow.appendChild(link);
+    }
+
+    row.appendChild(topDiv);
+    row.appendChild(lblDiv);
+    row.appendChild(actRow);
+    frag.appendChild(row);
+  }
+  spikesList.appendChild(frag);
+}
+
 function showFrameAt(index, autoScroll = true, opts = {}) {
   if (index < 0 || index >= state.frames.length) return;
   state.viewIndex = index;
@@ -1754,8 +2146,31 @@ function showFrameAt(index, autoScroll = true, opts = {}) {
     statNeurons.textContent = (m.n_layers * m.n_neurons).toLocaleString();
   }
 
+  if (state.pinnedSaeFeature !== null) {
+    state.pinnedTokenSet = computePinnedSaeHits(state.pinnedSaeFeature);
+    const count = state.pinnedTokenSet.size;
+    const total = Math.max(1, state.frames.length);
+    const shortLbl = resolveSaeLabel(state.pinnedSaeFeature).slice(0, 30);
+    pinnedExpertLabel.textContent =
+      `SAE #${state.pinnedSaeFeature} (${shortLbl}) · ${count}/${total} tok (${Math.round((100 * count) / total)}%)`;
+    attnRenderer.setHighlightedTokens(state.pinnedTokenSet);
+  }
+
   // Format primary header dimensions label honestly from the displayed frame's actual metadata
-  if (state.source === "logit_lens") {
+  if (state.source === "sae") {
+    if (m.sae) {
+      const fvePct = typeof m.sae.fve === "number" ? `${(m.sae.fve * 100).toFixed(1)}%` : "—";
+      const steerCue =
+        state.saeSteerMap.size > 0 ? ` · STEERED (${state.saeSteerMap.size}F)` : "";
+      neuronDimsLabel.textContent =
+        `L${String(m.sae.layer).padStart(2, "0")} · ${(m.sae.d_sae || 0).toLocaleString()}F · L0=${m.sae.l0 ?? 0} · FVE ${fvePct}${steerCue}`;
+    } else if (state.saeInfo) {
+      neuronDimsLabel.textContent =
+        `SAE READY · ${state.saeInfo.sae_id} (L${state.saeInfo.layer})`;
+    } else {
+      neuronDimsLabel.textContent = "NO SAE ATTACHED · CLICK SAE ▾";
+    }
+  } else if (state.source === "logit_lens") {
     if (m.logit_lens) {
       const tgt = formatLensToken(m.logit_lens.target_text);
       const cL = String(m.logit_lens.crystallize_layer ?? m.n_layers - 1).padStart(2, "0");
@@ -1804,13 +2219,16 @@ function showFrameAt(index, autoScroll = true, opts = {}) {
   state.lastRenderedFrame = frame;
 
   lensRenderer.setState(state.frames, index);
+  saeRenderer.setState(state.frames, index);
   syncLayerRailViewport();
   updateLayerRail(frame);
   attnRenderer.syncTokens(state.allTokens, state.promptTokens.length);
   attnRenderer.setFrame(frame, autoScroll);
   updateAttnScopeLabel();
   renderLogits(frame);
-  if (state.isMoE && m.moe) {
+  if (state.source === "sae") {
+    renderSAEInspector(frame);
+  } else if (state.isMoE && m.moe) {
     renderMoEInspector(frame);
   } else {
     renderTopSpikes(m.top_neurons, m.norm_mode);
@@ -2034,6 +2452,221 @@ async function requestModelSwitch(payload) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Sparse Autoencoder (SAE) Plug-In Modal & Concept Steering Controllers
+// ---------------------------------------------------------------------------
+
+function setSaeModalStatus(text, tone = "loading") {
+  if (!saeModalStatus) return;
+  if (!text) {
+    saeModalStatus.textContent = "";
+    saeModalStatus.className = "model-modal-status hidden";
+    return;
+  }
+  saeModalStatus.textContent = text;
+  saeModalStatus.className = `model-modal-status ${tone}`;
+}
+
+function renderSaeModal(catalog) {
+  if (!catalog || !saePresetsGrid) return;
+  state.saeCatalog = catalog;
+  if (catalog.active_sae) {
+    state.hasSae = true;
+    state.saeInfo = catalog.active_sae;
+    saeRenderer.activeSaeInfo = catalog.active_sae;
+  }
+  syncSaeBadge();
+
+  if (catalog.loading) {
+    setSaeModalStatus("Attaching Sparse Autoencoder…", "loading");
+  } else if (catalog.last_error) {
+    setSaeModalStatus(`Last SAE error: ${catalog.last_error}`, "error");
+  }
+
+  const switchAllowed = catalog.allow_model_switch !== false;
+  const disabled = !switchAllowed || state.saeLoading || Boolean(catalog.loading);
+  if (btnLoadCustomSae) btnLoadCustomSae.disabled = disabled;
+  if (btnUnloadSae) btnUnloadSae.disabled = disabled;
+  if (!switchAllowed) {
+    setSaeModalStatus("Runtime SAE switching is disabled on this server (--no-model-switch).", "error");
+  }
+
+  const active = catalog.active_sae || state.saeInfo || null;
+  saePresetsGrid.innerHTML = "";
+  const presets = Array.isArray(catalog.presets) ? catalog.presets : [];
+  for (const preset of presets) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const isActive =
+      active !== null &&
+      ((preset.source === "toy" && String(active.sae_id || "").startsWith("toy-sae")) ||
+        (preset.repo_id &&
+          String(active.sae_id || "").includes(preset.repo_id) &&
+          Number(active.layer) === Number(preset.layer)));
+    btn.className = isActive ? "model-preset-card active" : "model-preset-card";
+    btn.disabled = disabled;
+    btn.dataset.saePresetId = preset.id;
+
+    let fitLabel = preset.matches_model ? "Match ✓" : "Needs Base";
+    let fitCls = preset.matches_model ? "model-fit-pill fits" : "model-fit-pill tight";
+    if (preset.source === "toy") {
+      fitLabel = "Any Model";
+      fitCls = "model-fit-pill fits";
+    }
+    const sizeNote = preset.size_mb > 0 ? `${preset.size_mb} MB` : "Instant";
+    const layerNote = preset.layer >= 0 ? `L${preset.layer}` : "Mid-Layer";
+
+    btn.innerHTML = `
+      <div class="model-preset-top">
+        <span class="model-preset-title">${escapeHtml(preset.label)}</span>
+        <span class="${fitCls}">${escapeHtml(fitLabel)}</span>
+      </div>
+      <span class="model-preset-meta">${escapeHtml(preset.architecture)} · ${escapeHtml(layerNote)} · ${escapeHtml(sizeNote)}</span>
+      <span class="model-preset-id">${escapeHtml(preset.repo_id || "In-memory random orthogonal SAE")}</span>
+    `;
+    btn.addEventListener("click", () => {
+      requestSaeLoad({
+        source: preset.source,
+        repo_id: preset.repo_id || "",
+        filename: preset.filename || "",
+        layer: preset.layer,
+        hook_target: preset.hook_target || "residual",
+        architecture: preset.architecture || "auto",
+        d_sae: preset.d_sae || 1024,
+        neuronpedia_model: preset.neuronpedia_model || "",
+        neuronpedia_source: preset.neuronpedia_source || "",
+      });
+    });
+    saePresetsGrid.appendChild(btn);
+  }
+}
+
+async function fetchSaeCatalog() {
+  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+    sendJson({ type: "list_sae" });
+    return;
+  }
+  try {
+    const res = await fetch("/api/sae", { headers: apiHeaders() });
+    if (!res.ok) {
+      setSaeModalStatus(`Failed to query /api/sae (HTTP ${res.status})`, "error");
+      return;
+    }
+    const catalog = await res.json();
+    renderSaeModal(catalog);
+  } catch (err) {
+    setSaeModalStatus(`Could not reach backend /api/sae: ${err.message || err}`, "error");
+  }
+}
+
+function openSaeModal() {
+  if (!saeModalBackdrop) return;
+  saeModalBackdrop.classList.remove("hidden");
+  if (!state.saeLoading) {
+    setSaeModalStatus("");
+  }
+  syncSaeBadge();
+  fetchSaeCatalog();
+}
+
+function closeSaeModal() {
+  if (!saeModalBackdrop) return;
+  saeModalBackdrop.classList.add("hidden");
+}
+
+async function requestSaeLoad(payload) {
+  if (state.saeLoading) return;
+  const label = payload.repo_id || (payload.source === "toy" ? "Toy SAE" : payload.filename || "SAE");
+  state.saeLoading = true;
+  setSaeModalStatus(`Attaching ${label}…`, "loading");
+  if (state.saeCatalog) {
+    renderSaeModal({ ...state.saeCatalog, loading: true });
+  }
+
+  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+    sendJson({ type: "load_sae", ...payload });
+    return;
+  }
+
+  try {
+    const res = await fetch("/api/sae/load", {
+      method: "POST",
+      headers: apiHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    state.saeLoading = false;
+    if (!res.ok) {
+      const detail = data.detail || data.message || `HTTP ${res.status}`;
+      setSaeModalStatus(`SAE load failed: ${detail}`, "error");
+      fetchSaeCatalog();
+      return;
+    }
+    if (data.model) populateModelSelectors(data.model);
+    setSaeModalStatus(`Attached ${(data.sae && data.sae.sae_id) || label}`, "ready");
+    setSource("sae", true);
+    setTimeout(() => {
+      if (!state.saeLoading) closeSaeModal();
+    }, 350);
+  } catch (err) {
+    state.saeLoading = false;
+    setSaeModalStatus(`SAE load failed: ${err.message || err}`, "error");
+  }
+}
+
+async function requestSaeUnload() {
+  if (state.saeLoading) return;
+  state.saeSteerMap.clear();
+  syncSaeSteerStrip();
+  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+    sendJson({ type: "unload_sae" });
+    setSaeModalStatus("Detached Sparse Autoencoder.", "ready");
+    return;
+  }
+  try {
+    const res = await fetch("/api/sae/unload", {
+      method: "POST",
+      headers: apiHeaders(),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.model) {
+      populateModelSelectors(data.model);
+      setSaeModalStatus("Detached Sparse Autoencoder.", "ready");
+      fetchSaeCatalog();
+    }
+  } catch (err) {
+    setSaeModalStatus(`Detach failed: ${err.message || err}`, "error");
+  }
+}
+
+function toggleSaeSteering(featureId, mode, label = "") {
+  const fid = Number(featureId);
+  const existing = state.saeSteerMap.get(fid);
+  if (existing && existing.mode === mode) {
+    state.saeSteerMap.delete(fid);
+    sendJson({ type: "steer_sae", op: "remove", feature_id: fid });
+  } else {
+    const strength = mode === "ablate" ? 0.0 : 15.0;
+    state.saeSteerMap.set(fid, { feature_id: fid, mode, strength, label });
+    sendJson({ type: "steer_sae", op: "set", feature_id: fid, mode, strength, label });
+  }
+  syncSaeSteerStrip();
+  saeRenderer.render();
+  if (state.viewIndex >= 0 && state.frames[state.viewIndex] && state.source === "sae") {
+    renderSAEInspector(state.frames[state.viewIndex]);
+  }
+}
+
+function clearSaeSteering() {
+  state.saeSteerMap.clear();
+  sendJson({ type: "steer_sae", op: "clear" });
+  syncSaeSteerStrip();
+  saeRenderer.render();
+  if (state.viewIndex >= 0 && state.frames[state.viewIndex] && state.source === "sae") {
+    renderSAEInspector(state.frames[state.viewIndex]);
+  }
+}
+
 function connectWebSocket() {
   if (state.wsHeartbeat) {
     clearInterval(state.wsHeartbeat);
@@ -2091,6 +2724,68 @@ function connectWebSocket() {
       return;
     } else if (msg.type === "models_catalog") {
       renderModelsModal(msg, msg.proxy || null);
+    } else if (msg.type === "sae_catalog") {
+      renderSaeModal(msg);
+    } else if (msg.type === "sae_loading") {
+      if (msg.status === "loading") {
+        state.saeLoading = true;
+        setSaeModalStatus(`Attaching ${msg.sae_id || "SAE"}…`, "loading");
+      } else if (msg.status === "ready") {
+        state.saeLoading = false;
+        if (msg.sae) {
+          state.hasSae = true;
+          state.saeInfo = msg.sae;
+          saeRenderer.activeSaeInfo = msg.sae;
+          syncSaeBadge();
+        }
+        setSaeModalStatus(
+          `Attached ${(msg.sae && msg.sae.sae_id) || "SAE"} (L${msg.sae ? msg.sae.layer : "?"})`,
+          "ready"
+        );
+        setSource("sae", true);
+        setTimeout(() => {
+          if (!state.saeLoading) closeSaeModal();
+        }, 350);
+      } else if (msg.status === "error") {
+        state.saeLoading = false;
+        setSaeModalStatus(`SAE load failed: ${msg.message || "unknown error"}`, "error");
+        fetchSaeCatalog();
+      }
+    } else if (msg.type === "sae_labels" && msg.labels) {
+      for (const [fidStr, entry] of Object.entries(msg.labels)) {
+        const fid = Number(fidStr);
+        if (!Number.isNaN(fid) && entry && entry.label) {
+          state.saeLabelMap.set(fid, { label: entry.label, url: entry.url || "" });
+        }
+      }
+      saeRenderer.labelMap = state.saeLabelMap;
+      if (state.source === "sae") {
+        saeRenderer.render();
+        if (state.viewIndex >= 0 && state.frames[state.viewIndex]) {
+          renderSAEInspector(state.frames[state.viewIndex]);
+        }
+      }
+    } else if (msg.type === "sae_steering_state" && msg.summary) {
+      state.saeSteerMap.clear();
+      const feats = Array.isArray(msg.summary.entries)
+        ? msg.summary.entries
+        : Array.isArray(msg.summary.features)
+          ? msg.summary.features
+          : [];
+      for (const item of feats) {
+        const fid = Number(item.feature_id);
+        if (!Number.isNaN(fid)) {
+          state.saeSteerMap.set(fid, item);
+        }
+      }
+      saeRenderer.steeredFeatures = state.saeSteerMap;
+      syncSaeSteerStrip();
+      if (state.source === "sae") {
+        saeRenderer.render();
+        if (state.viewIndex >= 0 && state.frames[state.viewIndex]) {
+          renderSAEInspector(state.frames[state.viewIndex]);
+        }
+      }
     } else if (msg.type === "model_info") {
       populateModelSelectors(msg.model);
     } else if (msg.type === "model_loading") {
@@ -2149,9 +2844,11 @@ function connectWebSocket() {
       neuronRenderer.reset();
       moeRenderer.reset();
       lensRenderer.setState([], -1);
+      saeRenderer.setState([], -1);
       syncLayerRailViewport();
       syncSourceAndNormButtons(null);
       setPinnedExpert(null);
+      setPinnedSaeFeature(null);
       attnRenderer.setPromptTokens(state.promptTokens);
       updateAttnScopeLabel();
       setConnStatus("streaming", "Streaming");
@@ -2291,7 +2988,11 @@ if (btnBrushToggle) {
 
 if (steerActivePill) {
   steerActivePill.addEventListener("click", () => {
-    if (state.source === "logit_lens" || (state.isMoE && state.source === "experts")) {
+    if (
+      state.source === "logit_lens" ||
+      state.source === "sae" ||
+      (state.isMoE && state.source === "experts")
+    ) {
       setSource(getActiveNeuronTarget(), true);
     }
     setBrushEnabled(true);
@@ -2360,6 +3061,28 @@ document.querySelectorAll("[data-lens-display]").forEach((btn) => {
   });
 });
 
+// SAE display mode controls
+document.querySelectorAll("[data-sae-display]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("[data-sae-display]").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.saeDisplay = btn.dataset.saeDisplay;
+    saeRenderer.displayMode = state.saeDisplay;
+    syncPrimaryCanvasVisibility();
+    if (state.viewIndex >= 0 && state.frames[state.viewIndex]) {
+      showFrameAt(state.viewIndex, false);
+    } else {
+      saeRenderer.render();
+    }
+  });
+});
+
+if (btnClearSaeSteer) {
+  btnClearSaeSteer.addEventListener("click", () => {
+    clearSaeSteering();
+  });
+}
+
 lensMetricSelect.addEventListener("change", () => {
   state.lensMetric = lensMetricSelect.value;
   lensRenderer.colorMetric = state.lensMetric;
@@ -2406,6 +3129,7 @@ document.querySelectorAll("[data-moe-tab]").forEach((btn) => {
 
 btnClearExpert.addEventListener("click", () => {
   setPinnedExpert(null);
+  setPinnedSaeFeature(null);
 });
 
 document.querySelectorAll("[data-norm]").forEach((btn) => {
@@ -2451,6 +3175,7 @@ $("trail-slider").addEventListener("input", (e) => {
 
 $("btn-reset-view").addEventListener("click", () => {
   setPinnedExpert(null);
+  setPinnedSaeFeature(null);
   setSelectedLayer(-1);
   neuronRenderer.resetView();
   moeRenderer.resetView();
@@ -2524,11 +3249,73 @@ if (customModelForm) {
   });
 }
 
+// SAE Plug-In modal controls
+if (btnSaeModal) {
+  btnSaeModal.addEventListener("click", () => {
+    openSaeModal();
+  });
+}
+
+if (btnCloseSae) {
+  btnCloseSae.addEventListener("click", () => {
+    closeSaeModal();
+  });
+}
+
+if (saeModalBackdrop) {
+  saeModalBackdrop.addEventListener("click", (e) => {
+    if (e.target === saeModalBackdrop) {
+      closeSaeModal();
+    }
+  });
+}
+
+if (btnUnloadSae) {
+  btnUnloadSae.addEventListener("click", () => {
+    requestSaeUnload();
+  });
+}
+
+if (customSaeForm) {
+  customSaeForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const repoVal = (customSaeRepo && customSaeRepo.value.trim()) || "";
+    const fileVal = (customSaeFile && customSaeFile.value.trim()) || "";
+    const layerRaw = customSaeLayer ? customSaeLayer.value.trim() : "";
+    const npModel = (customSaeNpModel && customSaeNpModel.value.trim()) || "";
+    const npSource = (customSaeNpSource && customSaeNpSource.value.trim()) || "";
+
+    if (!repoVal && !fileVal) {
+      setSaeModalStatus(
+        "Enter a Hugging Face SAE repo (e.g. google/gemma-scope-2-1b-it) or local path.",
+        "error"
+      );
+      return;
+    }
+    const isLocal = repoVal.startsWith("/") || repoVal.startsWith("./") || repoVal.startsWith("~");
+    const layer = layerRaw !== "" ? Number(layerRaw) : -1;
+    requestSaeLoad({
+      source: isLocal ? "local" : "hf",
+      repo_id: isLocal ? "" : repoVal,
+      filename: isLocal ? repoVal : fileVal,
+      layer: Number.isNaN(layer) ? -1 : layer,
+      neuronpedia_model: npModel || null,
+      neuronpedia_source: npSource || null,
+    });
+  });
+}
+
 // Keyboard shortcuts
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && modelModalBackdrop && !modelModalBackdrop.classList.contains("hidden")) {
-    closeModelModal();
-    return;
+  if (e.key === "Escape") {
+    if (saeModalBackdrop && !saeModalBackdrop.classList.contains("hidden")) {
+      closeSaeModal();
+      return;
+    }
+    if (modelModalBackdrop && !modelModalBackdrop.classList.contains("hidden")) {
+      closeModelModal();
+      return;
+    }
   }
   const activeTag = document.activeElement && document.activeElement.tagName;
   if (
@@ -2547,6 +3334,12 @@ window.addEventListener("keydown", (e) => {
     } else {
       openModelModal();
     }
+    return;
+  }
+  if (e.key === "s" || e.key === "S") {
+    e.preventDefault();
+    const nextSrc = state.source === "sae" ? state.prevNonLensSource : "sae";
+    setSource(nextSrc, true);
     return;
   }
   if (e.code === "Space" && state.streaming) {
@@ -2573,6 +3366,7 @@ window.addEventListener("keydown", (e) => {
     setSelectedLayer(next);
   } else if (e.key === "r" || e.key === "R") {
     setPinnedExpert(null);
+    setPinnedSaeFeature(null);
     setSelectedLayer(-1);
     neuronRenderer.resetView();
     moeRenderer.resetView();
@@ -2580,13 +3374,20 @@ window.addEventListener("keydown", (e) => {
   } else if ((e.key === "l" || e.key === "L") && state.hasLogitLens) {
     const nextSrc = state.source === "logit_lens" ? state.prevNonLensSource : "logit_lens";
     setSource(nextSrc, true);
-  } else if (e.key === "3" && state.source !== "logit_lens") {
+  } else if (e.key === "3" && state.source !== "logit_lens" && state.source !== "sae") {
     setViewMode(state.viewMode === "2d" ? "3d" : "2d");
-  } else if ((e.key === "o" || e.key === "O") && state.viewMode === "3d" && state.source !== "logit_lens") {
+  } else if (
+    (e.key === "o" || e.key === "O") &&
+    state.viewMode === "3d" &&
+    state.source !== "logit_lens" &&
+    state.source !== "sae"
+  ) {
     setAutoOrbit(!state.autoOrbit);
   } else if ((e.key === "b" || e.key === "B") && state.hasSteering) {
     const showingNeurons =
-      state.source !== "logit_lens" && !(state.isMoE && state.source === "experts");
+      state.source !== "logit_lens" &&
+      state.source !== "sae" &&
+      !(state.isMoE && state.source === "experts");
     if (showingNeurons) {
       setBrushEnabled(!state.brushEnabled);
     }
@@ -2597,6 +3398,7 @@ window.addEventListener("resize", () => {
   neuronRenderer.resize();
   moeRenderer.resize();
   lensRenderer.resize();
+  saeRenderer.resize();
   attnRenderer.resize();
   if (state.viewIndex >= 0 && state.frames[state.viewIndex]) {
     const lens = state.frames[state.viewIndex].meta.logit_lens;

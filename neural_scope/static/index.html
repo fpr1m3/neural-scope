@@ -17,6 +17,7 @@
           <span class="brand-name">NEURAL SCOPE</span>
           <span class="brand-sub" id="model-badge" title="Active model — click Models to switch">Connecting...</span>
           <button type="button" class="btn-mini btn-models" id="btn-models" title="Switch model or inspect backend GPU/VRAM (M)">Models ▾</button>
+          <button type="button" class="btn-mini btn-sae" id="btn-sae-modal" title="Attach or swap a Sparse Autoencoder (SAE)">SAE ▾</button>
         </div>
       </div>
 
@@ -116,6 +117,7 @@
                 <button type="button" class="seg-btn active" data-source="mlp" id="btn-source-mlp">MLP SwiGLU</button>
                 <button type="button" class="seg-btn" data-source="residual">Residual</button>
                 <button type="button" class="seg-btn" data-source="logit_lens" id="btn-source-lens" title="Project each layer's residual stream through norm + lm_head (L)">Logit Lens</button>
+                <button type="button" class="seg-btn" data-source="sae" id="btn-source-sae" title="Sparse Autoencoder human-interpretable concept features (S)">SAE Features</button>
               </div>
 
               <!-- MoE-specific Display Mode -->
@@ -128,6 +130,12 @@
               <div class="seg-group hidden" role="group" aria-label="Logit Lens display mode" id="lens-display-group">
                 <button type="button" class="seg-btn active" data-lens-display="cascade" title="Layer-by-layer Top-4 token crystallization cascade + depth curves">Layer Cascade</button>
                 <button type="button" class="seg-btn" data-lens-display="grid" title="Classic Token × Layer Logit Lens matrix across the session timeline">Token × Layer</button>
+              </div>
+
+              <!-- SAE Display Mode -->
+              <div class="seg-group hidden" role="group" aria-label="SAE display mode" id="sae-display-group">
+                <button type="button" class="seg-btn active" data-sae-display="concepts" title="Show top firing SAE concepts for the current token">Active Concepts</button>
+                <button type="button" class="seg-btn" data-sae-display="timeline" title="Show Token × Concept activation heatmap across the session">Concept Timeline</button>
               </div>
 
               <select id="lens-metric-select" class="compact-select hidden" title="Grid color metric">
@@ -211,6 +219,7 @@
               <canvas id="neuron-canvas"></canvas>
               <canvas id="moe-canvas" class="hidden"></canvas>
               <canvas id="lens-canvas" class="hidden"></canvas>
+              <canvas id="sae-canvas" class="hidden"></canvas>
               <div class="canvas-hud-left" id="neuron-hud">
                 Scroll to zoom · Drag to pan · Click layer to solo
               </div>
@@ -337,7 +346,33 @@
             </div>
           </div>
 
-          <!-- Pinned Expert Banner (shown when user clicks an expert) -->
+          <!-- SAE Live Telemetry Summary Strip -->
+          <div class="sae-telemetry-box hidden" id="sae-telemetry-box">
+            <div class="moe-gauge">
+              <div class="moe-gauge-head">
+                <span>L0 Active</span>
+                <strong id="sae-l0-val">—</strong>
+              </div>
+              <div class="moe-gauge-track">
+                <div class="moe-gauge-fill entropy" id="sae-l0-bar" style="width:0%"></div>
+              </div>
+            </div>
+            <div class="moe-gauge">
+              <div class="moe-gauge-head">
+                <span>Recon FVE</span>
+                <strong id="sae-fve-val">—</strong>
+              </div>
+              <div class="moe-gauge-track">
+                <div class="moe-gauge-fill turnover" id="sae-fve-bar" style="width:0%"></div>
+              </div>
+            </div>
+            <div class="sae-steer-strip hidden" id="sae-steer-strip">
+              <span id="sae-steer-label">SAE Steer: 0 concepts</span>
+              <button type="button" id="btn-clear-sae-steer" class="btn-mini btn-clear-steer">Clear</button>
+            </div>
+          </div>
+
+          <!-- Pinned Expert / SAE Concept Banner -->
           <div class="pinned-expert-bar hidden" id="pinned-expert-bar">
             <span id="pinned-expert-label">Pinned L00 · E000</span>
             <button type="button" id="btn-clear-expert" class="btn-mini">Clear</button>
@@ -355,7 +390,7 @@
             <span class="roadmap-badge active">Logit Lens</span>
             <span class="roadmap-badge active">Cortical Map</span>
             <span class="roadmap-badge active">Steering</span>
-            <span class="roadmap-badge next" title="Plug-in Sparse Autoencoder (SAE) feature overlays">SAE · Next</span>
+            <span class="roadmap-badge active" title="Plug-in Sparse Autoencoder (SAE) features & concept steering">SAE Features</span>
           </div>
         </section>
       </aside>
@@ -383,7 +418,7 @@
             type="text"
             id="custom-model-id"
             class="prompt-input custom-model-input"
-            placeholder="e.g. Qwen/Qwen3-4B-Instruct-2507, google/gemma-3-4b-it, meta-llama/Llama-3.2-3B-Instruct"
+            placeholder="e.g. Qwen/Qwen3-4B-Instruct-2507, google/gemma-3-1b-it, meta-llama/Llama-3.2-3B-Instruct"
             autocomplete="off"
           />
           <label class="inline-select">
@@ -400,6 +435,64 @@
             <span>4-bit NF4</span>
           </label>
           <button type="submit" class="btn btn-primary" id="btn-load-custom-model">Load Model</button>
+        </form>
+      </div>
+    </div>
+
+    <!-- SAE Plug-In Modal -->
+    <div class="modal-backdrop hidden" id="sae-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="sae-modal-title">
+      <div class="modal-card" id="sae-modal">
+        <div class="modal-header">
+          <div class="modal-title-group">
+            <h2 class="modal-title" id="sae-modal-title">SPARSE AUTOENCODER (SAE) PLUG-IN</h2>
+            <span class="modal-hw-badge" id="sae-active-badge">No SAE attached</span>
+          </div>
+          <div class="modal-header-actions">
+            <button type="button" class="btn-mini btn-clear-steer hidden" id="btn-unload-sae">Detach SAE</button>
+            <button type="button" class="btn-mini" id="btn-close-sae" aria-label="Close SAE modal">✕</button>
+          </div>
+        </div>
+
+        <div class="model-modal-status hidden" id="sae-modal-status"></div>
+
+        <div class="model-section-label">PRESET SAES (GEMMA SCOPE 2 · GEMMA SCOPE · INSTANT TOY SAE)</div>
+        <div class="model-presets-grid" id="sae-presets-grid"></div>
+
+        <div class="model-section-label">CUSTOM HUGGING FACE OR LOCAL SAE (.safetensors / .npz)</div>
+        <form class="custom-model-form" id="custom-sae-form">
+          <input
+            type="text"
+            id="custom-sae-repo"
+            class="prompt-input custom-model-input"
+            placeholder="HF repo (e.g. google/gemma-scope-2-1b-it) or local path"
+            autocomplete="off"
+          />
+          <input
+            type="text"
+            id="custom-sae-file"
+            class="prompt-input custom-model-input"
+            placeholder="Filename/subpath (e.g. resid_post/layer_13_width_16k_l0_medium/params.safetensors)"
+            autocomplete="off"
+          />
+          <label class="inline-select">
+            <span>Layer</span>
+            <input type="number" id="custom-sae-layer" class="compact-num-input" value="-1" min="-1" max="128" title="-1 auto-infers from config/filename" />
+          </label>
+          <input
+            type="text"
+            id="custom-sae-np-model"
+            class="prompt-input compact-np-input"
+            placeholder="Neuronpedia model (optional)"
+            autocomplete="off"
+          />
+          <input
+            type="text"
+            id="custom-sae-np-source"
+            class="prompt-input compact-np-input"
+            placeholder="Neuronpedia source (optional)"
+            autocomplete="off"
+          />
+          <button type="submit" class="btn btn-primary" id="btn-load-custom-sae">Attach SAE</button>
         </form>
       </div>
     </div>

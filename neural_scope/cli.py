@@ -91,6 +91,33 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Disable runtime model hot-swapping via /api/models/load and WebSocket load_model",
     )
+    p.add_argument(
+        "--sae",
+        default=None,
+        metavar="REPO_OR_PATH",
+        help="Optional Sparse Autoencoder: HF repo ID (e.g. google/gemma-scope-2-1b-it), local path, or 'toy'",
+    )
+    p.add_argument(
+        "--sae-file",
+        default="",
+        help="Filename or subpath inside --sae HF repo (e.g. resid_post/layer_13_width_16k_l0_medium/params.safetensors)",
+    )
+    p.add_argument(
+        "--sae-layer",
+        type=int,
+        default=-1,
+        help="Target transformer layer for --sae (-1 = auto-infer from config/filename or middle layer)",
+    )
+    p.add_argument(
+        "--sae-np-model",
+        default=None,
+        help="Optional Neuronpedia model slug for live feature labels (e.g. gemma-3-1b-it)",
+    )
+    p.add_argument(
+        "--sae-np-source",
+        default=None,
+        help="Optional Neuronpedia SAE source slug for live feature labels (e.g. 13-gemmascope-2-res-16k)",
+    )
     p.add_argument("--host", default="127.0.0.1", help="Bind host (use 0.0.0.0 for LAN viewing)")
     p.add_argument("--port", type=int, default=8765, help="HTTP/WebSocket port (default: 8765)")
     return p
@@ -140,11 +167,54 @@ def main(argv: list[str] | None = None) -> int:
             load_in_4bit=args.load_in_4bit,
         )
 
+    engine = build_engine(spec)
+    if args.sae:
+        from pathlib import Path
+        import torch
+        from neural_scope.sae import SAESpec, load_sae_from_spec
+
+        raw_sae = args.sae.strip()
+        if raw_sae.lower() in ("toy", "demo"):
+            sae_spec = SAESpec(source=raw_sae.lower(), layer=args.sae_layer)
+        elif Path(raw_sae).expanduser().exists():
+            sae_spec = SAESpec(
+                source="local",
+                filename=raw_sae,
+                layer=args.sae_layer,
+                neuronpedia_model=args.sae_np_model,
+                neuronpedia_source=args.sae_np_source,
+            )
+        else:
+            sae_spec = SAESpec(
+                source="hf",
+                repo_id=raw_sae,
+                filename=args.sae_file,
+                layer=args.sae_layer,
+                neuronpedia_model=args.sae_np_model,
+                neuronpedia_source=args.sae_np_source,
+            )
+        info = engine.info()
+        attach_fn = getattr(engine, "attach_sae", None)
+        if callable(attach_fn):
+            sae_obj = load_sae_from_spec(
+                sae_spec,
+                expected_d_model=int(info.get("hidden_dim", 0)),
+                n_layers=int(info.get("n_layers", 0)),
+                device=getattr(engine, "device", "cpu"),
+                dtype=getattr(engine, "dtype", torch.float32),
+            )
+            sae_meta = attach_fn(sae_obj)
+            print(
+                f"[neural-scope] Attached SAE: {sae_meta['sae_id']} "
+                f"(L{sae_meta['layer']}, {sae_meta['d_sae']} features, {sae_meta['architecture']})"
+            )
+
     app = create_app(
-        build_engine(spec),
+        engine,
         allow_model_switch=not args.no_model_switch,
         api_token=api_token,
     )
+    del engine
     print(f"\n  Neural Scope UI -> http://{display_host}:{args.port}\n")
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
     return 0

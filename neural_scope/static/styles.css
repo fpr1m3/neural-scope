@@ -582,11 +582,16 @@ html, body {
   position: relative;
 }
 
-#neuron-canvas {
+#neuron-canvas,
+#sae-canvas {
   width: 100%;
   height: 100%;
   display: block;
   cursor: crosshair;
+}
+
+#sae-canvas {
+  cursor: default;
 }
 
 .canvas-hud-left,
@@ -606,7 +611,7 @@ html, body {
 
 .canvas-hud-left {
   left: 10px;
-  max-width: calc(100% - 155px);
+  max-width: calc(100% - 178px);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1565,6 +1570,184 @@ html, body {
 
 .custom-model-input {
   flex: 1 1 280px;
+}
+
+/* SAE Plug-In Button, Telemetry Strip & Concept Inspector */
+.btn-sae {
+  flex-shrink: 0;
+  border-color: rgba(168, 132, 255, 0.36);
+  color: var(--violet);
+  background: rgba(168, 132, 255, 0.08);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 2px 8px;
+}
+
+.btn-sae:hover {
+  border-color: var(--violet);
+  background: rgba(168, 132, 255, 0.16);
+}
+
+.btn-sae.attached {
+  border-color: rgba(46, 230, 166, 0.52);
+  color: var(--emerald);
+  background: rgba(46, 230, 166, 0.1);
+}
+
+.modal-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.compact-num-input {
+  width: 64px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-hi);
+  background: #080b12;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.compact-np-input {
+  flex: 1 1 180px;
+  min-width: 140px;
+}
+
+.sae-telemetry-box {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(10, 15, 25, 0.7);
+}
+
+.sae-telemetry-box.hidden {
+  display: none;
+}
+
+.sae-steer-strip {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(46, 230, 166, 0.35);
+  background: rgba(46, 230, 166, 0.08);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--emerald);
+}
+
+.sae-steer-strip.hidden {
+  display: none;
+}
+
+.sae-concept-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: rgba(12, 17, 28, 0.8);
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.sae-concept-row:hover {
+  border-color: var(--border-hi);
+  background: var(--surface-elev);
+}
+
+.sae-concept-row.pinned {
+  border-color: rgba(56, 232, 255, 0.65);
+  background: rgba(56, 232, 255, 0.08);
+}
+
+.sae-concept-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sae-concept-id {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--cyan);
+}
+
+.sae-concept-val {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--amber);
+}
+
+.sae-concept-label {
+  font-size: 11.5px;
+  color: var(--text);
+  line-height: 1.25;
+}
+
+.sae-concept-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.sae-steer-btn {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-hi);
+  background: var(--surface);
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.sae-steer-btn:hover {
+  border-color: var(--cyan);
+  color: var(--text);
+}
+
+.sae-steer-btn.active-boost {
+  border-color: var(--emerald);
+  background: rgba(46, 230, 166, 0.16);
+  color: var(--emerald);
+}
+
+.sae-steer-btn.active-suppress {
+  border-color: var(--amber);
+  background: rgba(255, 190, 60, 0.16);
+  color: var(--amber);
+}
+
+.sae-steer-btn.active-ablate {
+  border-color: var(--danger);
+  background: rgba(255, 93, 108, 0.16);
+  color: #ff949e;
+}
+
+.sae-np-link {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--violet);
+  text-decoration: none;
+}
+
+.sae-np-link:hover {
+  text-decoration: underline;
 }
 
 @media (max-width: 1100px) {

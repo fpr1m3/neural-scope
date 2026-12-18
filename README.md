@@ -19,6 +19,7 @@ Watch live **MoE Expert Routing Matrices (`48L × 128E` Top-8)**, **3D MoE Exper
 - **3D Volumetric Hologram & MoE Constellation Art Studio (`--art`):** Zero-download procedural 3D studio turning the `32L × 128×64` WebGL2 3D Stack into a true volumetric hologram display (`Torus Knot`, `Double Helix`, `Spiral Galaxy`, `Quantum Ripples`, `Turing Coral`, `Supernova`, plus custom prompt-seeded harmonic sculptures) synchronized with `32L × 16×8` 3D MoE Particle Constellations.
 - **Live Attention Arcs:** HiDPI Canvas2D Bézier arcs synced with layer selection, a clickable **per-head sharpness strip**, and a one-click **Hide BOS Sink** toggle.
 - **Live Logit Lens (Layer Cascade & Token × Layer Matrix):** Projects each layer's captured residual stream through the model's final `norm` + `lm_head` in chunked GPU passes to watch the next token crystallize layer-by-layer—with Top-4 candidates, target rank & probability curves, router-aligned entropy/KL depth charts, a classic nostalgebraist **Token × Layer** heatmap, and an always-on ambient sparkline in `NEXT-TOKEN PROBS` that syncs when soloing any layer.
+- **Sparse Autoencoder (SAE) Features & Concept-Level Causal Steering (`S` / `SAE ▾`):** Hot-plug **Gemma Scope 2** (JumpReLU `.safetensors`), **Gemma Scope** (`.npz`), SAELens/community ReLU/TopK checkpoints, or an instant **Toy SAE** onto a live LLM without reloading model weights. Streams per-token active concepts (`L0`, reconstruction `FVE`, cosine similarity), **Active Concepts** bars, a **Token × Concept Timeline** heatmap, async live **Neuronpedia** human descriptions, click-to-pin concept highlighting across `LIVE OUTPUT` & Attention Arcs, and one-click **Concept-Level Causal Steering** (`+ Boost`, `− Suppress`, `0 Ablate`) injecting `±α · W_dec[f]` directly into the residual stream.
 - **Time-Travel Scrubber & Cadence Throttle:** Throttle streams to 1.5–24 tok/s, pause/step token-by-token, or scrub backward across 256 frames (updating current routing, cumulative session heatmaps, and Logit Lens trajectories to the exact scrubbed token).
 - **Zero Frontend Build Step:** Pure ES modules + WebGL2 + Canvas2D served straight from FastAPI.
 
@@ -41,11 +42,12 @@ For a complete, illustrated guide to every UI control, mouse gesture, keyboard s
 
 | Model | Architecture | Dimensions | Recommended Command | Approx. Footprint |
 |---|---|---|---|---|
-| `Qwen/Qwen3-30B-A3B` | `qwen3_moe` (MoE) | 48L · 128E (Top-8) · 32Q/4KV | `--model Qwen/Qwen3-30B-A3B --load-in-4bit` | ~16.2 GB VRAM (RTX 4090) |
+| `Qwen/Qwen3-30B-A3B` | `qwen3_moe` (MoE) | 48L · 128E (Top-8) · 32Q/4KV | `--model Qwen/Qwen3-30B-A3B --load-in-4bit` | ~16.2 GB VRAM (RTX 4090 / Colab L4) |
 | `ibm-granite/granite-3.1-1b-a400m-instruct` | `granitemoe` (MoE) | 24L · 32E (Top-8) · 16Q/8KV | `--model ibm-granite/granite-3.1-1b-a400m-instruct --dtype bf16` | ~2.6 GB RAM/VRAM (CPU / MPS / CUDA) |
+| `google/gemma-3-1b-it` + Gemma Scope 2 | `gemma3` + JumpReLU SAE | 26L · 16k SAE (L13) · 4Q/1KV | `--model google/gemma-3-1b-it --sae google/gemma-scope-2-1b-it --sae-file resid_post/layer_13_width_16k_l0_medium/params.safetensors` | ~2.4 GB VRAM (`HF_TOKEN` required) |
 | `Qwen/Qwen3-4B-Instruct-2507` | `qwen3` (Dense) | 36L · 9,728N · 32Q/8KV | `--model Qwen/Qwen3-4B-Instruct-2507` | ~8.1 GB RAM/VRAM (M5 Mac / RTX 4090) |
-| Simulated `Qwen3-30B-A3B` | MoE Simulator | 48L · 128E (Top-8) · 32Q/4KV | `--demo-moe` | Zero download |
-| Simulated `Qwen3-4B` | Dense Simulator | 36L · 9,728N · 32Q/8KV | `--demo` | Zero download |
+| Simulated `Qwen3-30B-A3B` | MoE + Demo SAE | 48L · 128E (Top-8) · 32Q/4KV | `--demo-moe` | Zero download |
+| Simulated `Qwen3-4B` | Dense + Demo SAE | 36L · 9,728N · 32Q/8KV | `--demo` | Zero download |
 | 3D Hologram & Constellation Studio | Procedural Art | 32L · 128×64V · 128E (Top-8) | `--art` | Zero download |
 
 ---
@@ -134,7 +136,7 @@ Use **[`notebooks/colab_backend.ipynb`](notebooks/colab_backend.ipynb)** to run 
    tailcat forward <tc-addr> 8766:8765
    uv run neural-scope --proxy http://127.0.0.1:8766 --port 8765
    ```
-3. Open `http://localhost:8765`. Frontend edits in `neural_scope/static/` reload immediately while the LLM stays warm in Colab GPU VRAM, and you can hot-swap across Dense, MoE, 4-bit, and Demo/Art models directly from the **Models ▾** switcher (`M`) or `POST /api/models/load` without restarting the Colab runtime.
+3. Open `http://localhost:8765`. Frontend edits in `neural_scope/static/` reload immediately while the LLM stays warm in Colab GPU VRAM, and you can hot-swap across Dense, MoE, 4-bit, and Demo/Art models directly from the **Models ▾** switcher (`M`) or `POST /api/models/load`, and hot-plug Sparse Autoencoders from **SAE ▾** without restarting the Colab runtime.
 
 ---
 
@@ -146,6 +148,11 @@ Use **[`notebooks/colab_backend.ipynb`](notebooks/colab_backend.ipynb)** to run 
 | `--device` | `auto` | Compute backend: `auto` (CUDA → MPS → CPU), `cuda`, `mps`, `cpu` |
 | `--dtype` | `auto` | Precision: `auto` (`bf16` on CUDA/MPS, `fp32` on CPU), `bf16`, `fp16`, `fp32` |
 | `--load-in-4bit` | `false` | 4-bit NF4 double quantization via `bitsandbytes` (CUDA; includes fused 3D MoE support on `transformers` v5+) |
+| `--sae` | `None` | Attach a Sparse Autoencoder on startup: Hugging Face repo (e.g. `google/gemma-scope-2-1b-it`), local `.safetensors`/`.npz` path, or `toy` |
+| `--sae-file` | `""` | Path inside the Hugging Face SAE repo (e.g. `resid_post/layer_13_width_16k_l0_medium/params.safetensors`) |
+| `--sae-layer` | `-1` | Target transformer layer index for `--sae` (`-1` auto-infers from SAE config/filename or uses the middle layer) |
+| `--sae-np-model` | `None` | Optional Neuronpedia model slug for live feature explanations (e.g. `gemma-3-1b-it`) |
+| `--sae-np-source` | `None` | Optional Neuronpedia source slug (e.g. `13-gemmascope-2-res-16k`) |
 | `--art` | `false` | Launch 3D Volumetric Hologram (`32L × 128×64`) & 3D MoE Particle Constellation (`32L × 128E`) Art Studio |
 | `--art-scene` | `torus_knot` | Default scene for `--art` (`torus_knot`, `double_helix`, `spiral_galaxy`, `quantum_ripples`, `turing_coral`, `supernova`) |
 | `--demo-moe` | `false` | Simulated `Qwen3-30B-A3B` (`48L × 128E` Top-8) stream with zero model download |
@@ -154,7 +161,7 @@ Use **[`notebooks/colab_backend.ipynb`](notebooks/colab_backend.ipynb)** to run 
 | `--tiny-test` | `false` | In-memory real dense `Qwen3ForCausalLM` (`6L × 384N`) for fast verification |
 | `--proxy` | `None` | Split dev proxy: serve local `neural_scope/static/` UI while forwarding `/api/*` and `/ws` to a remote GPU backend URL |
 | `--token` | `$NEURAL_SCOPE_TOKEN` | Optional shared API token protecting `/api/*` + `/ws` on the backend or authenticating `--proxy` |
-| `--no-model-switch` | `false` | Disable runtime model hot-swapping (`/api/models/load` and WebSocket `load_model`) |
+| `--no-model-switch` | `false` | Disable runtime model/SAE hot-swapping (`/api/models/load`, `/api/sae/load`, and WebSocket equivalents) |
 | `--host` | `127.0.0.1` | Bind address (use `0.0.0.0` for LAN access) |
 | `--port` | `8765` | HTTP + WebSocket port |
 
@@ -171,17 +178,19 @@ Use **[`notebooks/colab_backend.ipynb`](notebooks/colab_backend.ipynb)** to run 
 | `O` | Toggle smooth **3D Auto-Orbit** rotation (while in 3D Stack mode) |
 | `B` | Toggle **Interactive Steering Brush** (`+ Excite` / `− Suppress` / `0 Ablate` / `Erase`) |
 | `L` | Toggle Live Logit Lens (Layer Cascade / Token × Layer Matrix) |
+| `S` | Toggle **SAE Features** observatory (Active Concepts / Concept Timeline) |
 | `M` | Open / close **Model Switcher & Backend** modal |
-| `R` | Reset zoom, pan, layer selection, and pinned expert |
+| `R` | Reset zoom, pan, layer selection, and pinned expert / SAE concept |
 
 ---
 
 ## Architecture & Under the Hood
 
-1. **Zero-Stall PyTorch Hooks, Causal Steering & Logit Lens (`neural_scope/hooks.py`, `neural_scope/steering.py`):**
+1. **Zero-Stall PyTorch Hooks, Causal Steering, SAE & Logit Lens (`neural_scope/hooks.py`, `neural_scope/steering.py`, `neural_scope/sae.py`):**
    - **MoE models:** Hooks each MoE layer's router (`mlp.gate` / `block_sparse_moe.router`), the active MoE block output, and each decoder layer's residual output (plus optional shared experts when present). Computes softmax probabilities, sorted Top-K indices/weights, normalized per-layer router entropy $H_l \in [0, 1]$, Jaccard expert turnover vs. the previous token, and cumulative session expert counts **on-device in one batched `.cpu()` transfer per token**—without copying or materializing full expert weights.
    - **Dense models:** Pre-hooks `mlp.down_proj` (exact post-SwiGLU activations `SiLU(gate(x)) * up(x)`) plus residual stream outputs with GPU-side EMA Delta Z-score normalization.
    - **Causal Activation Steering:** Forward hooks apply lock-free compiled `SteeringSnapshot` interventions (`±strength × σ` additive excitation/suppression or exact `0.0` ablation) directly into `down_proj` inputs, MoE FFN outputs, or residual streams while freezing EMA baselines on steered neurons to prevent baseline drift.
+   - **Sparse Autoencoder (SAE) Encoding & Concept Steering (`neural_scope/sae.py`):** Supports `JumpReLU` (Gemma Scope 2 `.safetensors` & Gemma Scope `.npz`), `TopK`, and `ReLU` SAEs with automatic weight orientation and layer inference. Runs on-device during `hooks.collect()` for `L0`, fraction of variance explained (`FVE`), cosine reconstruction fidelity, and top active features—while injecting live concept steering deltas (`±α · W_dec[f]` or `-act · W_dec[f]` ablation) inside the hooked layer's forward pass and streaming cached Neuronpedia explanations asynchronously over WebSocket.
    - **Cortical Topology (`neural_scope/topology.py`):** Computes bijective `128 × rows` 2D-slab permutations via deterministic randomized PCA + `2×2` orthogonal Procrustes cross-layer alignment from model weights (`down_proj`/`up_proj` or residual vocabulary embeddings) or live streamed session co-activations, remapped zero-copy on upload while preserving canonical neuron IDs everywhere.
    - **Live Logit Lens:** Projects every layer's captured residual stream through the model's final norm (`model.norm` / `transformer.ln_f`) and output head (`lm_head` / `get_output_embeddings()`, respecting Granite `logits_scaling` and Gemma `final_logit_softcapping`) in reverse chunks (`chunk_size=16`) to compute per-layer Top-5 probabilities, target token rank, crystallization layer, entropy, and KL divergence to the final layer in a single batched `.cpu()` transfer.
 2. **4-bit NF4 Fused 3D MoE Quantizer (`neural_scope/quant_moe.py`):**
@@ -195,7 +204,7 @@ Use **[`notebooks/colab_backend.ipynb`](notebooks/colab_backend.ipynb)** to run 
      ```text
      [0..4)     uint32   magic ("NSCP" = 0x5043534E)
      [4..8)     uint32   header_len
-     [8..+H)    UTF-8    JSON metadata (step, token, layer_stats, top_logits, top_neurons, optional moe, optional logit_lens, optional steering)
+     [8..+H)    UTF-8    JSON metadata (step, token, layer_stats, top_logits, top_neurons, optional moe, optional logit_lens, optional steering, optional sae)
      [..+N)     uint8[]  neurons_u8   [n_layers, n_neurons]  (128 = 0.0 signed)
      [..+A)     uint8[]  attention_u8 [n_layers, n_heads, attn_len]
      [..+R)     uint8[]  router_u8    [n_layers, n_experts]  (optional, MoE models only)
@@ -205,7 +214,7 @@ Use **[`notebooks/colab_backend.ipynb`](notebooks/colab_backend.ipynb)** to run 
 
 ## Development & Tests
 
-Run the full test suite (covers dense `Qwen3ForCausalLM`, pure & hybrid `Qwen3MoeForCausalLM`, Live Logit Lens exact projection verification, cortical weight & co-activation topology, causal PyTorch activation steering, 3D Art Studio scenes, fused & legacy per-expert 4-bit NF4 MoE loading, binary protocol round-trip, and FastAPI WebSocket streaming):
+Run the full test suite (covers dense `Qwen3ForCausalLM`, pure & hybrid `Qwen3MoeForCausalLM`, Live Logit Lens exact projection verification, cortical weight & co-activation topology, causal PyTorch activation steering, Sparse Autoencoder JumpReLU/TopK/ReLU loading & concept steering, 3D Art Studio scenes, fused & legacy per-expert 4-bit NF4 MoE loading, binary protocol round-trip, and FastAPI WebSocket streaming):
 
 ```bash
 uv run --extra dev pytest -v
@@ -219,4 +228,4 @@ uv run --extra dev pytest -v
 - [x] **Live Logit Lens:** Project each layer's captured residual stream through `norm` + `lm_head` to watch the predicted token crystallize layer-by-layer (Layer Cascade + Token × Layer Matrix + ambient sparkline).
 - [x] **Cortical / Topographic Sorting & Interactive Activation Steering:** Weight-geometry & live co-activation 2D/3D brain maps + live Excite / Suppress / Zero-Ablate brush hooks.
 - [x] **3D Hologram & MoE Constellation Art Studio (`--art`):** Real-time 3D volumetric voxel sculptures and synchronized 3D MoE particle constellations.
-- [ ] **Sparse Autoencoder (SAE) Features:** Plug-in SAE encoder to overlay human-interpretable concepts alongside raw neurons and routed experts.
+- [x] **Sparse Autoencoder (SAE) Features:** Hot-plug JumpReLU/TopK/ReLU SAEs (Gemma Scope 2, Gemma Scope, SAELens, Toy SAE) with live Neuronpedia concept labels, Active Concepts & Token × Concept Timeline views, click-to-pin highlighting, and concept-level causal steering.

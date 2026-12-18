@@ -28,7 +28,7 @@ from neural_scope.steering import EMPTY_STEERING, SteeringSnapshot
 
 logger = logging.getLogger(__name__)
 
-ActivationSource = Literal["mlp", "residual", "experts", "logit_lens"]
+ActivationSource = Literal["mlp", "residual", "experts", "logit_lens", "sae"]
 NormMode = Literal["delta", "raw"]
 
 
@@ -61,12 +61,15 @@ class CollectedActivations:
     router_u8: np.ndarray | None = None  # optional (n_layers, n_experts), uint8 [0..255]
     moe: dict[str, Any] | None = None
     logit_lens: dict[str, Any] | None = None
+    sae: dict[str, Any] | None = None
 
 
 def find_final_norm(model: nn.Module) -> nn.Module | None:
     """Locate the final normalization module applied before `lm_head`."""
     candidates = [
         ("model", "norm"),                         # Qwen3, Qwen3-MoE, GraniteMoE, Llama, Gemma, Mistral, OLMoE, DeepSeek, Phi-3/4
+        ("model", "language_model", "norm"),       # Gemma 3 multimodal (4B+)
+        ("language_model", "model", "norm"),       # VLM wrappers
         ("model", "final_layernorm"),              # Phi-1/1.5/2, Jamba, Persimmon
         ("model", "final_layer_norm"),             # Custom / OPT-like variants
         ("model", "final_norm"),                   # Custom decoder variants
@@ -407,6 +410,10 @@ class TransformerHookBank:
         # Active live steering snapshot (immutable, swapped atomically between steps)
         self._steering: SteeringSnapshot = EMPTY_STEERING
 
+        # Optional plug-in Sparse Autoencoder (SAE) + concept-level steering
+        self._sae: Any | None = None
+        self._sae_steering: Any | None = None
+
         self.final_norm: nn.Module | None = find_final_norm(model)
         self.lm_head: nn.Module | None = find_lm_head(model)
         self.has_final_norm: bool = self.final_norm is not None
@@ -421,6 +428,50 @@ class TransformerHookBank:
         self.hidden_dim = self._infer_hidden_dim()
         self.mlp_dim = self._infer_mlp_dim()
         self._register_hooks()
+
+    def set_sae(self, sae: Any | None, sae_steering: Any | None = None) -> None:
+        """Attach (or replace) a Sparse Autoencoder and optional concept-steering manager."""
+        self._sae = sae
+        if sae_steering is not None:
+            self._sae_steering = sae_steering
+
+    def set_sae_steering(self, sae_steering: Any | None) -> None:
+        """Attach or update the live SAE concept-steering manager."""
+        self._sae_steering = sae_steering
+
+    def clear_sae(self) -> None:
+        """Detach any active Sparse Autoencoder."""
+        self._sae = None
+        self._sae_steering = None
+
+    def _apply_sae_steering_tensor(
+        self,
+        tensor: torch.Tensor,
+        target: str,
+        layer_idx: int,
+    ) -> tuple[torch.Tensor, bool]:
+        """Inject concept-level SAE decoder steering vectors into the hooked layer's last token."""
+        sae = self._sae
+        mgr = self._sae_steering
+        if sae is None or mgr is None:
+            return tensor, False
+        if sae.hook_target != target or sae.layer != layer_idx:
+            return tensor, False
+        entries = mgr.snapshot()
+        if not entries:
+            return tensor, False
+
+        last_vec = tensor[0, -1, :].detach() if tensor.ndim == 3 else tensor[-1, :].detach()
+        delta = sae.compute_steering_delta(entries, last_vec)
+        if delta is None:
+            return tensor, False
+
+        out = tensor.clone()
+        if out.ndim == 3:
+            out[0, -1, :] = out[0, -1, :] + delta
+        elif out.ndim == 2:
+            out[-1, :] = out[-1, :] + delta
+        return out, True
 
     def set_steering(self, snapshot: SteeringSnapshot | None) -> None:
         """Install an immutable compiled steering snapshot for subsequent forward passes."""
@@ -526,6 +577,10 @@ class TransformerHookBank:
                     hidden = output[0] if is_seq else output
                     if isinstance(hidden, torch.Tensor) and hidden.ndim >= 2:
                         steered, changed = self._apply_steering_tensor(hidden, "residual", layer_idx)
+                        steered, sae_changed = self._apply_sae_steering_tensor(
+                            steered, "residual", layer_idx
+                        )
+                        changed = changed or sae_changed
                         self._res_buf[layer_idx] = steered[0, -1, :].detach()
                         if changed:
                             if isinstance(output, tuple):
@@ -550,6 +605,10 @@ class TransformerHookBank:
                         x = inputs[0]
                         if isinstance(x, torch.Tensor) and x.ndim >= 2:
                             steered, changed = self._apply_steering_tensor(x, "mlp", layer_idx)
+                            steered, sae_changed = self._apply_sae_steering_tensor(
+                                steered, "mlp", layer_idx
+                            )
+                            changed = changed or sae_changed
                             self._mlp_buf[layer_idx] = steered[0, -1, :].detach()
                             if changed:
                                 return (steered, *inputs[1:])
@@ -647,13 +706,15 @@ class TransformerHookBank:
                         )
 
     def reset_ema(self) -> None:
-        """Reset running per-neuron baselines and MoE session counters (e.g. on new prompt)."""
+        """Reset running per-neuron baselines and MoE/SAE session counters (e.g. on new prompt)."""
         self._ema_mean.clear()
         self._ema_var.clear()
         self._ema_steps = {"mlp": 0, "residual": 0}
         self._prev_expert_mask = None
         self._expert_counts = None
         self._moe_steps = 0
+        if self._sae is not None and callable(getattr(self._sae, "reset_session", None)):
+            self._sae.reset_session()
 
     def clear_step(self) -> None:
         """Drop references to the previous token's activation tensors."""
@@ -673,6 +734,7 @@ class TransformerHookBank:
         self.clear_step()
         self.reset_ema()
         self.clear_steering()
+        self.clear_sae()
         self.model = None  # type: ignore[assignment]
         self.layers = []
         self.moe_specs.clear()
@@ -1182,6 +1244,21 @@ class TransformerHookBank:
                 final_logits=final_logits,
             )
 
+        sae_meta: dict[str, Any] | None = None
+        if self._sae is not None:
+            sae_layer = int(self._sae.layer)
+            sae_buf = self._mlp_buf if self._sae.hook_target == "mlp" else self._res_buf
+            if 0 <= sae_layer < len(sae_buf) and sae_buf[sae_layer] is not None:
+                steer_sum = (
+                    self._sae_steering.summary()
+                    if self._sae_steering is not None
+                    else None
+                )
+                sae_meta = self._sae.analyze_token(
+                    sae_buf[sae_layer],
+                    steering_summary=steer_sum,
+                )
+
         return CollectedActivations(
             neurons_u8=neurons_u8,
             layer_stats=layer_stats,
@@ -1191,4 +1268,5 @@ class TransformerHookBank:
             router_u8=router_u8,
             moe=moe_meta,
             logit_lens=logit_lens_meta,
+            sae=sae_meta,
         )

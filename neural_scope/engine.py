@@ -20,6 +20,7 @@ from typing import Any, AsyncIterator
 import numpy as np
 
 from neural_scope.protocol import ActivationFrame
+from neural_scope.sae import DemoSAEAnalyzer, SAESteeringManager
 from neural_scope.steering import SteeringManager, SteeringSnapshot, apply_steering_numpy
 from neural_scope.topology import SLAB_COLS, compute_model_weight_topology
 
@@ -34,7 +35,7 @@ class GenerationConfig:
     repetition_penalty: float = 1.08
     use_chat_template: bool = True
     enable_thinking: bool = False
-    source: str = "mlp"        # "mlp" | "residual" | "experts" | "logit_lens"
+    source: str = "mlp"        # "mlp" | "residual" | "experts" | "logit_lens" | "sae"
     norm_mode: str = "delta"   # "delta" | "raw"
     logit_lens: bool = True    # Project residual stream through norm + lm_head per layer
     max_tps: float = 0.0       # 0 = unlimited; >0 = throttle to target tokens/sec
@@ -53,6 +54,7 @@ class LiveControls:
     step_once: bool = False
     stop_requested: bool = False
     steering: SteeringManager = field(default_factory=SteeringManager)
+    sae_steering: SAESteeringManager = field(default_factory=SAESteeringManager)
     _wake_event: asyncio.Event = field(default_factory=asyncio.Event)
 
     def wake(self) -> None:
@@ -319,7 +321,23 @@ class PyTorchInferenceEngine:
         self._topology_cache[eff_src] = topo
         return topo
 
+    def attach_sae(self, sae: Any) -> dict[str, Any]:
+        """Attach a loaded SparseAutoencoder to this engine's hook bank."""
+        self.sae = sae
+        self.hooks.set_sae(sae)
+        return sae.info()
+
+    def detach_sae(self) -> None:
+        """Detach any attached SparseAutoencoder from this engine's hook bank."""
+        self.sae = None
+        self.hooks.clear_sae()
+
+    def sae_info(self) -> dict[str, Any] | None:
+        sae = getattr(self, "sae", None)
+        return sae.info() if sae is not None else None
+
     def info(self) -> dict[str, Any]:
+        sae_meta = self.sae_info()
         return {
             "mode": "pytorch",
             "model_id": self.model_id,
@@ -341,6 +359,8 @@ class PyTorchInferenceEngine:
             "has_final_norm": self.hooks.has_final_norm,
             "has_topology": True,
             "has_steering": True,
+            "has_sae": sae_meta is not None,
+            "sae": sae_meta,
         }
 
     def _encode_prompt(self, cfg: GenerationConfig) -> list[int]:
@@ -390,6 +410,7 @@ class PyTorchInferenceEngine:
         import torch
 
         self.hooks.reset_ema()
+        self.hooks.set_sae_steering(controls.sae_steering)
         prompt_ids = self._encode_prompt(cfg)
         prompt_tokens = [self._decode_token(tid) for tid in prompt_ids]
         all_token_ids = list(prompt_ids)
@@ -490,6 +511,8 @@ class PyTorchInferenceEngine:
                 prefill_meta["moe"] = collected.moe
             if collected.logit_lens is not None:
                 prefill_meta["logit_lens"] = collected.logit_lens
+            if collected.sae is not None:
+                prefill_meta["sae"] = collected.sae
             if not steer_snap.is_empty:
                 prefill_meta["steering"] = steer_snap.summary()
 
@@ -617,6 +640,8 @@ class PyTorchInferenceEngine:
                     frame_meta["moe"] = collected.moe
                 if collected.logit_lens is not None:
                     frame_meta["logit_lens"] = collected.logit_lens
+                if collected.sae is not None:
+                    frame_meta["sae"] = collected.sae
                 if not steer_snap.is_empty:
                     frame_meta["steering"] = steer_snap.summary()
 
@@ -826,6 +851,22 @@ class DemoInferenceEngine:
         self._sim_perm_res = np.broadcast_to(
             self._sim_perm_res_shared[None, :], (n_layers, hidden_dim)
         ).copy()
+        self._demo_sae: DemoSAEAnalyzer | None = DemoSAEAnalyzer(layer=n_layers // 2)
+
+    def sae_info(self) -> dict[str, Any] | None:
+        return self._demo_sae.info() if self._demo_sae is not None else None
+
+    def attach_sae(self, sae: Any) -> dict[str, Any]:
+        if isinstance(sae, DemoSAEAnalyzer):
+            self._demo_sae = sae
+        else:
+            layer = getattr(sae, "layer", self.n_layers // 2)
+            d_sae = getattr(sae, "d_sae", 16384)
+            self._demo_sae = DemoSAEAnalyzer(layer=layer, d_sae=d_sae)
+        return self._demo_sae.info()
+
+    def detach_sae(self) -> None:
+        self._demo_sae = None
 
     def get_topology(self, source: str = "mlp") -> dict[str, Any]:
         """Return deterministic simulated weight-geometry cortical map."""
@@ -848,6 +889,7 @@ class DemoInferenceEngine:
         }
 
     def info(self) -> dict[str, Any]:
+        sae_meta = self.sae_info()
         return {
             "mode": "demo",
             "model_id": self.model_id,
@@ -869,6 +911,8 @@ class DemoInferenceEngine:
             "has_final_norm": True,
             "has_topology": True,
             "has_steering": True,
+            "has_sae": sae_meta is not None,
+            "sae": sae_meta,
         }
 
     def _pick_script(self, prompt: str) -> list[str]:
@@ -1317,6 +1361,15 @@ class DemoInferenceEngine:
         }
         if prefill_lens is not None:
             prefill_meta["logit_lens"] = prefill_lens
+        if self._demo_sae is not None:
+            self._demo_sae.reset_session()
+            prefill_meta["sae"] = self._demo_sae.analyze_demo_token(
+                tokens[-1],
+                0,
+                self._rng,
+                steering_entries=controls.sae_steering.snapshot(),
+                steering_summary=controls.sae_steering.summary(),
+            )
         if not steer_snap.is_empty:
             prefill_meta["steering"] = steer_snap.summary()
         yield ActivationFrame(
@@ -1394,6 +1447,14 @@ class DemoInferenceEngine:
             }
             if step_lens is not None:
                 step_meta["logit_lens"] = step_lens
+            if self._demo_sae is not None:
+                step_meta["sae"] = self._demo_sae.analyze_demo_token(
+                    tok,
+                    step,
+                    self._rng,
+                    steering_entries=controls.sae_steering.snapshot(),
+                    steering_summary=controls.sae_steering.summary(),
+                )
             if not steer_snap.is_empty:
                 step_meta["steering"] = steer_snap.summary()
             yield ActivationFrame(
@@ -1558,6 +1619,7 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
             self._regime_affinities[regime] = table
 
     def info(self) -> dict[str, Any]:
+        sae_meta = self.sae_info()
         return {
             "mode": "demo-moe",
             "model_id": self.model_id,
@@ -1579,6 +1641,8 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
             "has_final_norm": True,
             "has_topology": True,
             "has_steering": True,
+            "has_sae": sae_meta is not None,
+            "sae": sae_meta,
         }
 
     def _pick_moe_script(self, prompt: str) -> list[tuple[str, str]]:
@@ -1762,6 +1826,15 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
         }
         if prefill_lens is not None:
             prefill_meta["logit_lens"] = prefill_lens
+        if self._demo_sae is not None:
+            self._demo_sae.reset_session()
+            prefill_meta["sae"] = self._demo_sae.analyze_demo_token(
+                tokens[-1],
+                0,
+                self._rng,
+                steering_entries=controls.sae_steering.snapshot(),
+                steering_summary=controls.sae_steering.summary(),
+            )
         if not steer_snap.is_empty:
             prefill_meta["steering"] = steer_snap.summary()
 
@@ -1844,6 +1917,14 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
             }
             if step_lens is not None:
                 step_meta["logit_lens"] = step_lens
+            if self._demo_sae is not None:
+                step_meta["sae"] = self._demo_sae.analyze_demo_token(
+                    tok,
+                    step,
+                    self._rng,
+                    steering_entries=controls.sae_steering.snapshot(),
+                    steering_summary=controls.sae_steering.summary(),
+                )
             if not steer_snap.is_empty:
                 step_meta["steering"] = steer_snap.summary()
 

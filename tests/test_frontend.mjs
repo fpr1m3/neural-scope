@@ -93,6 +93,7 @@ function createMock2DContext(ops = null) {
       }
     },
     scale() {},
+    setTransform() {},
     beginPath() {
       if (ops) ops.push({ op: "beginPath" });
     },
@@ -1066,10 +1067,26 @@ test("app.js wires hybrid rail/inspector, pending source/norm cues, logit badges
     ["canvas", "neuron-canvas"],
     ["canvas", "moe-canvas"],
     ["canvas", "lens-canvas"],
+    ["canvas", "sae-canvas"],
+    ["button", "btn-sae-modal"],
+    ["div", "sae-modal-backdrop"],
+    ["button", "btn-close-sae"],
+    ["button", "btn-unload-sae"],
+    ["span", "sae-active-badge"],
+    ["div", "sae-modal-status"],
+    ["div", "sae-presets-grid"],
+    ["form", "custom-sae-form"],
+    ["input", "custom-sae-repo"],
+    ["input", "custom-sae-file"],
+    ["input", "custom-sae-layer"],
+    ["input", "custom-sae-np-model"],
+    ["input", "custom-sae-np-source"],
+    ["button", "btn-load-custom-sae"],
     ["div", "view-mode-group"],
     ["button", "btn-auto-orbit"],
     ["div", "moe-display-group"],
     ["div", "lens-display-group"],
+    ["div", "sae-display-group"],
     ["select", "lens-metric-select", { value: "prob" }],
     ["div", "topology-group"],
     ["div", "norm-group"],
@@ -1119,6 +1136,14 @@ test("app.js wires hybrid rail/inspector, pending source/norm cues, logit badges
     ["div", "moe-entropy-bar"],
     ["strong", "moe-turnover-val"],
     ["div", "moe-turnover-bar"],
+    ["div", "sae-telemetry-box"],
+    ["strong", "sae-l0-val"],
+    ["div", "sae-l0-bar"],
+    ["strong", "sae-fve-val"],
+    ["div", "sae-fve-bar"],
+    ["div", "sae-steer-strip"],
+    ["span", "sae-steer-label"],
+    ["button", "btn-clear-sae-steer"],
     ["div", "pinned-expert-bar"],
     ["span", "pinned-expert-label"],
     ["button", "btn-clear-expert"],
@@ -1137,10 +1162,13 @@ test("app.js wires hybrid rail/inspector, pending source/norm cues, logit badges
   const btnMlp = mkSeg("source", "mlp", "btn-source-mlp");
   const btnResidual = mkSeg("source", "residual");
   const btnLens = mkSeg("source", "logit_lens", "btn-source-lens");
+  const btnSae = mkSeg("source", "sae", "btn-source-sae");
   mkSeg("moeDisplay", "current");
   mkSeg("moeDisplay", "heatmap");
   const btnLensCascade = mkSeg("lensDisplay", "cascade");
   const btnLensGrid = mkSeg("lensDisplay", "grid");
+  mkSeg("saeDisplay", "concepts");
+  mkSeg("saeDisplay", "timeline");
   mkSeg("topology", "index");
   const btnTopoWeights = mkSeg("topology", "weights");
   const btnTopoCoact = mkSeg("topology", "coact");

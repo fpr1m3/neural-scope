@@ -16,6 +16,12 @@ from neural_scope.engine import (
     build_tiny_qwen3_moe_model,
     build_tiny_qwen_model,
 )
+from neural_scope.sae import (
+    SAE_PRESETS,
+    DemoSAEAnalyzer,
+    SAESpec,
+    load_sae_from_spec,
+)
 
 VALID_MODES = frozenset({"hf", "demo", "demo_moe", "art", "tiny_test", "tiny_moe_test"})
 VALID_DEVICES = frozenset({"auto", "cuda", "mps", "cpu"})
@@ -23,6 +29,28 @@ VALID_DTYPES = frozenset({"auto", "bf16", "fp16", "fp32"})
 
 # Curated presets spanning Colab T4 (16 GB), L4 (24 GB), A100 (40/80 GB), and zero-download modes.
 MODEL_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "gemma3-1b-it",
+        "label": "Gemma 3 1B Instruct (Gemma Scope 2 SAE)",
+        "mode": "hf",
+        "model_id": "google/gemma-3-1b-it",
+        "dtype": "auto",
+        "load_in_4bit": False,
+        "arch": "Dense · 26L · 1,152H · SAE Ready",
+        "vram_gb": 2.2,
+        "tier": "T4 / L4 / A100 (HF token)",
+    },
+    {
+        "id": "gemma2-2b-it",
+        "label": "Gemma 2 2B Instruct (Gemma Scope SAE)",
+        "mode": "hf",
+        "model_id": "google/gemma-2-2b-it",
+        "dtype": "auto",
+        "load_in_4bit": False,
+        "arch": "Dense · 26L · 2,304H · SAE Ready",
+        "vram_gb": 5.2,
+        "tier": "T4 / L4 / A100 (HF token)",
+    },
     {
         "id": "granite-1b-moe",
         "label": "Granite 3.1 1B-A400M (MoE)",
@@ -325,7 +353,7 @@ def release_engine_memory(engine: Any) -> None:
             pass
     del model
 
-    for attr in ("model", "tokenizer", "hooks", "_topology_cache", "_tok_cache"):
+    for attr in ("sae", "_demo_sae", "model", "tokenizer", "hooks", "_topology_cache", "_tok_cache"):
         if hasattr(engine, attr):
             try:
                 setattr(engine, attr, None)
@@ -354,6 +382,8 @@ class EngineManager:
         self._loading = False
         self._loading_target: str | None = None
         self._last_error: str | None = None
+        self._sae_loading = False
+        self._sae_last_error: str | None = None
         # Map websocket -> async callback that cancels its active generation task
         self._clients: dict[Any, Callable[[], Awaitable[None]]] = {}
 
@@ -525,3 +555,147 @@ class EngineManager:
                 }
             )
             return {"ok": True, "model": model_info, "hardware": hw}
+
+    def sae_catalog_payload(self) -> dict[str, Any]:
+        """Return active SAE info, compatibility-tagged presets, and hardware telemetry."""
+        model_info = self.info()
+        model_id = str(model_info.get("model_id", ""))
+        mode = str(model_info.get("mode", ""))
+        active_sae = model_info.get("sae")
+        presets: list[dict[str, Any]] = []
+        for preset in SAE_PRESETS:
+            item = dict(preset)
+            targets = item.get("target_models") or []
+            if item["source"] == "toy":
+                item["matches_model"] = True
+            else:
+                item["matches_model"] = any(
+                    t.lower() == model_id.lower() or t.lower() in model_id.lower()
+                    for t in targets
+                )
+            presets.append(item)
+
+        # Put matching presets first, then Toy SAE, then other HF presets
+        presets.sort(
+            key=lambda p: (
+                0 if (p["matches_model"] and p["source"] != "toy") else (1 if p["source"] == "toy" else 2)
+            )
+        )
+        return {
+            "allow_model_switch": self.allow_model_switch,
+            "loading": self._sae_loading,
+            "last_error": self._sae_last_error,
+            "active_sae": active_sae,
+            "model_id": model_id,
+            "model_mode": mode,
+            "n_layers": int(model_info.get("n_layers", 0)),
+            "hidden_dim": int(model_info.get("hidden_dim", 0)),
+            "mlp_dim": int(model_info.get("mlp_dim", 0)),
+            "presets": presets,
+        }
+
+    async def load_sae(self, spec: SAESpec) -> dict[str, Any]:
+        """Hot-plug a Sparse Autoencoder onto the currently loaded engine without reloading the LLM."""
+        if not self.allow_model_switch:
+            raise PermissionError("Runtime SAE/model switching is disabled on this server.")
+        if self._lock.locked():
+            raise RuntimeError("A model or SAE load is already in progress.")
+        if self._engine is None:
+            raise RuntimeError("No base model is currently loaded.")
+
+        label = spec.display_label()
+        async with self._lock:
+            self._sae_loading = True
+            self._sae_last_error = None
+            await self.stop_all_generations()
+            await self.broadcast_json(
+                {
+                    "type": "sae_loading",
+                    "status": "loading",
+                    "sae_id": label,
+                }
+            )
+
+            engine = self._engine
+            attach_fn = getattr(engine, "attach_sae", None)
+            if not callable(attach_fn):
+                self._sae_loading = False
+                msg = f"Current engine mode ({self.info().get('mode')}) does not support SAE attachment."
+                self._sae_last_error = msg
+                await self.broadcast_json({"type": "sae_loading", "status": "error", "message": msg})
+                raise ValueError(msg)
+
+            info = engine.info()
+            n_layers = int(info.get("n_layers", 0))
+            expected_dim = int(
+                info.get("mlp_dim" if spec.hook_target == "mlp" else "hidden_dim", 0)
+            )
+            mode = str(info.get("mode", ""))
+
+            try:
+                if mode in ("demo", "demo-moe"):
+                    eff_layer = spec.layer if spec.layer >= 0 else max(0, n_layers // 2)
+                    sae_obj: Any = DemoSAEAnalyzer(layer=min(eff_layer, max(0, n_layers - 1)))
+                else:
+                    import torch
+
+                    dev = getattr(engine, "device", "cpu")
+                    dt = getattr(engine, "dtype", torch.float32)
+                    sae_obj = await asyncio.to_thread(
+                        load_sae_from_spec,
+                        spec,
+                        expected_d_model=expected_dim,
+                        n_layers=n_layers,
+                        device=dev,
+                        dtype=dt,
+                    )
+                sae_meta = attach_fn(sae_obj)
+            except Exception as exc:  # noqa: BLE001
+                self._sae_loading = False
+                self._sae_last_error = str(exc)
+                await self.broadcast_json(
+                    {
+                        "type": "sae_loading",
+                        "status": "error",
+                        "sae_id": label,
+                        "message": str(exc),
+                    }
+                )
+                raise
+
+            self._sae_loading = False
+            self._sae_last_error = None
+            model_info = engine.info()
+            await self.broadcast_json({"type": "model_info", "model": model_info})
+            await self.broadcast_json(
+                {
+                    "type": "sae_loading",
+                    "status": "ready",
+                    "sae": sae_meta,
+                }
+            )
+            catalog = self.sae_catalog_payload()
+            catalog["type"] = "sae_catalog"
+            await self.broadcast_json(catalog)
+            return {"ok": True, "sae": sae_meta, "model": model_info}
+
+    async def unload_sae(self) -> dict[str, Any]:
+        """Detach any attached SAE and free its memory."""
+        if not self.allow_model_switch:
+            raise PermissionError("Runtime SAE/model switching is disabled on this server.")
+        if self._lock.locked():
+            raise RuntimeError("A model or SAE load is already in progress.")
+
+        async with self._lock:
+            await self.stop_all_generations()
+            engine = self._engine
+            detach_fn = getattr(engine, "detach_sae", None) if engine is not None else None
+            if callable(detach_fn):
+                detach_fn()
+            await asyncio.to_thread(_flush_device_cache)
+            model_info = self.info()
+            await self.broadcast_json({"type": "model_info", "model": model_info})
+            catalog = self.sae_catalog_payload()
+            catalog["type"] = "sae_catalog"
+            await self.broadcast_json(catalog)
+            return {"ok": True, "model": model_info}
