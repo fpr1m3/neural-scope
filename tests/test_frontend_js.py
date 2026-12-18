@@ -26,6 +26,11 @@ def test_frontend_static_markup_and_css_alignment():
     assert 'id="hide-sink-wrap"' in html
     assert 'id="hide-sink-label"' in html
     assert 'id="head-strip-wrap"' in html
+    assert 'id="topology-group"' in html
+    assert 'id="btn-brush-toggle"' in html
+    assert 'id="brush-toolbar"' in html
+    assert 'id="btn-auto-orbit"' in html
+    assert 'id="steer-active-pill"' in html
     assert "NEXT-TOKEN PROBS" in html
     assert "moe-pathways-toggle" not in html
     assert "moe-pathways-wrap" not in html
@@ -38,6 +43,8 @@ def test_frontend_static_markup_and_css_alignment():
     assert ".layer-row-bar.dense-layer" in css
     assert ".seg-btn.pending" in css
     assert ".logit-tag.tag-sampled" in css
+    assert ".brush-toolbar" in css
+    assert ".steer-active-pill" in css
 
 
 def test_frontend_node_suite():

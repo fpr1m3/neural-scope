@@ -9,7 +9,7 @@ import { AttentionArcRenderer } from "/static/attention_arcs.js";
 import { LogitLensRenderer, drawLensSparkline, formatLensToken } from "/static/logit_lens.js";
 import { MoERoutingRenderer } from "/static/moe_viz.js";
 import { decodeBinaryFrame } from "/static/protocol.js";
-import { NeuronWebGLRenderer } from "/static/webgl_neurons.js";
+import { NeuronWebGLRenderer, STEER_CODE } from "/static/webgl_neurons.js";
 
 const MAX_HISTORY = 256;
 
@@ -42,18 +42,44 @@ const MOE_PRESETS = [
   },
 ];
 
+const ART_PRESETS = [
+  { label: "Torus Knot", prompt: "Sculpt a spinning 3D holographic torus knot and twin orbital MoE helices" },
+  { label: "Double Helix", prompt: "Weave a luminous 3D DNA double helix with pulsing base-pair rungs" },
+  { label: "Spiral Galaxy", prompt: "Render a rotating barred 3D spiral galaxy with orbital MoE star clusters" },
+  { label: "Quantum Ripples", prompt: "Project 3D spherical quantum wave interference and expanding constellation shells" },
+  { label: "Turing Coral", prompt: "Grow 3D reaction-diffusion Turing coral waves across the translucent glass stack" },
+  { label: "Supernova", prompt: "Launch multi-layer neural fireworks and radial supernova starbursts" },
+];
+
 const state = {
   ws: null,
   modelInfo: null,
   isMoE: false,
+  isArt: false,
   hasLogitLens: true,
+  hasTopology: true,
+  hasSteering: true,
   streaming: false,
   paused: false,
   followLive: true,
   viewMode: "2d",         // "2d" | "3d"
+  autoOrbit: false,
   source: "mlp",          // "experts" | "mlp" | "residual" | "logit_lens"
   prevNonLensSource: "mlp",
   normMode: "delta",      // "delta" | "raw"
+  topologyMode: "index",  // "index" | "weights" | "coact"
+  topologies: {
+    weights: { mlp: null, residual: null },
+    coact: { mlp: null, residual: null },
+  },
+  topologyNotice: "",
+  brushEnabled: false,
+  brushMode: "excite",    // "excite" | "suppress" | "ablate" | "erase"
+  brushRadius: 4,
+  brushStrength: 3.0,
+  steerMaps: { mlp: new Map(), residual: new Map() },
+  steerOverlays: { mlp: null, residual: null },
+  steerSummary: { active_count: 0, mlp_count: 0, residual_count: 0, layers: [] },
   moeDisplay: "current",  // "current" | "heatmap"
   moeTab: "hot",          // "hot" | "layer" | "neurons"
   lensDisplay: "cascade", // "cascade" | "grid"
@@ -97,6 +123,7 @@ const scrubber = $("history-scrubber");
 const btnLive = $("btn-live");
 const primaryPanelTitle = $("primary-panel-title");
 const neuronDimsLabel = $("neuron-dims-label");
+const steerActivePill = $("steer-active-pill");
 const neuronHud = $("neuron-hud");
 const legendBar = $("legend-bar");
 const legendLo = $("legend-lo");
@@ -107,17 +134,28 @@ const neuronCanvas = $("neuron-canvas");
 const moeCanvas = $("moe-canvas");
 const lensCanvas = $("lens-canvas");
 const viewModeGroup = $("view-mode-group");
+const btnAutoOrbit = $("btn-auto-orbit");
 const btnSourceExperts = $("btn-source-experts");
 const btnSourceMlp = $("btn-source-mlp");
 const btnSourceLens = $("btn-source-lens");
 const moeDisplayGroup = $("moe-display-group");
 const lensDisplayGroup = $("lens-display-group");
 const lensMetricSelect = $("lens-metric-select");
+const topologyGroup = $("topology-group");
 const normGroup = $("norm-group");
 const colormapSelect = $("colormap-select");
 const gainSliderWrap = $("gain-slider-wrap");
 const gateSliderWrap = $("gate-slider-wrap");
 const trailSliderWrap = $("trail-slider-wrap");
+const btnBrushToggle = $("btn-brush-toggle");
+const brushToolbar = $("brush-toolbar");
+const brushRadiusSlider = $("brush-radius-slider");
+const brushRadiusVal = $("brush-radius-val");
+const brushStrengthWrap = $("brush-strength-wrap");
+const brushStrengthSlider = $("brush-strength-slider");
+const brushStrengthVal = $("brush-strength-val");
+const brushStatus = $("brush-status");
+const btnClearSteer = $("btn-clear-steer");
 const attnScopeLabel = $("attn-scope-label");
 const attnLayerSelect = $("attn-layer-select");
 const attnHeadSelect = $("attn-head-select");
@@ -148,6 +186,24 @@ const pinnedExpertBar = $("pinned-expert-bar");
 const pinnedExpertLabel = $("pinned-expert-label");
 const btnClearExpert = $("btn-clear-expert");
 
+function decodeBase64Int32(b64) {
+  if (!b64) return null;
+  let bytes;
+  if (typeof atob === "function") {
+    const bin = atob(b64);
+    bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  } else if (typeof Buffer !== "undefined") {
+    const buf = Buffer.from(b64, "base64");
+    bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  } else {
+    return null;
+  }
+  const aligned = new Uint8Array(bytes.length);
+  aligned.set(bytes);
+  return new Int32Array(aligned.buffer);
+}
+
 function isMoELayer(moe, layer) {
   if (!moe || !Array.isArray(moe.moe_layers) || moe.moe_layers.length === 0) {
     return true;
@@ -158,6 +214,17 @@ function isMoELayer(moe, layer) {
 function getFrameNeuronSource(meta) {
   const raw = (meta && (meta.neuron_source || meta.source)) || "residual";
   return raw === "mlp" ? "mlp" : "residual";
+}
+
+function getActiveNeuronTarget() {
+  const curFrame =
+    state.viewIndex >= 0 && state.viewIndex < state.frames.length
+      ? state.frames[state.viewIndex]
+      : null;
+  if (curFrame && curFrame.meta) {
+    return getFrameNeuronSource(curFrame.meta);
+  }
+  return state.source === "mlp" ? "mlp" : "residual";
 }
 
 function isScaledMoEWeights(moe, rowWeights, w = 0) {
@@ -193,14 +260,33 @@ function defaultHudText() {
   }
   if (state.isMoE && state.source === "experts") {
     if (state.viewMode === "3d") {
-      return "Drag to orbit 3D MoE expert stack · Scroll to zoom · Click layer rail to solo · Double-click to reset";
+      return state.isArt
+        ? "3D MoE Particle Constellations · Drag to orbit · Scroll to zoom · Press O to toggle Auto-Orbit"
+        : "Drag to orbit 3D MoE expert stack · Scroll to zoom · Click layer rail to solo · Double-click to reset";
     }
     const modeTag = state.moeDisplay === "heatmap" ? "Session Heatmap" : "Top-K Routing";
     return `${modeTag} · Scroll to zoom · Click any expert (L,E) to highlight its tokens · Click layer rail to solo`;
   }
+  if (state.brushEnabled) {
+    if (state.viewMode === "3d") {
+      return state.selectedLayer >= 0
+        ? `Brush active on L${String(state.selectedLayer).padStart(2, "0")} 3D slab · Drag slab to paint · Shift+drag to orbit`
+        : "Brush active · Click a layer on the rail to paint its 3D slab (or drag to orbit)";
+    }
+    return `Brush active (${state.brushMode}) · Drag to paint steering · Shift+drag to pan · Press B to exit`;
+  }
+  if (state.topologyNotice) {
+    return state.topologyNotice;
+  }
+  const topoTag =
+    state.topologyMode === "weights"
+      ? "Cortical (Weights) · "
+      : state.topologyMode === "coact"
+        ? "Cortical (Co-Act) · "
+        : "";
   return state.viewMode === "2d"
-    ? `Zoom ${neuronRenderer.zoom.toFixed(1)}× · Scroll to zoom · Drag to pan · Click layer to solo`
-    : "Drag to orbit 3D layer stack · Scroll to tilt · Double-click to reset";
+    ? `${topoTag}Zoom ${neuronRenderer.zoom.toFixed(1)}× · Scroll to zoom · Drag to pan · Click layer to solo`
+    : `${topoTag}Drag to orbit 3D layer stack · Scroll to tilt · Press O to auto-orbit · Double-click to reset`;
 }
 
 // Renderers
@@ -211,10 +297,16 @@ const neuronRenderer = new NeuronWebGLRenderer(neuronCanvas, {
       return;
     }
     const sign = info.signed >= 0 ? "+" : "";
-    neuronHud.textContent = `L${String(info.layer).padStart(2, "0")} · Neuron #${info.neuron.toLocaleString()} · val ${sign}${info.signed.toFixed(3)} · ${info.zoom.toFixed(1)}×`;
+    const mapStr = info.mapped ? ` [Map #${info.displaySlot.toLocaleString()}]` : "";
+    const slabStr =
+      info.slabRow !== undefined ? ` · Slab (${info.slabCol},${info.slabRow})` : ` · ${info.zoom.toFixed(1)}×`;
+    neuronHud.textContent = `L${String(info.layer).padStart(2, "0")} · Neuron #${info.neuron.toLocaleString()}${mapStr} · val ${sign}${info.signed.toFixed(3)}${slabStr}`;
   },
   onLayerClick: (layer) => {
     setSelectedLayer(state.selectedLayer === layer ? -1 : layer);
+  },
+  onBrushStroke: (entries) => {
+    handleBrushStroke(entries);
   },
 });
 
@@ -405,6 +497,299 @@ function syncSourceAndNormButtons(frame) {
   });
 }
 
+let _orbitRaf = null;
+let _orbitLastTs = 0;
+
+function stopOrbitLoop() {
+  if (_orbitRaf !== null && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(_orbitRaf);
+  }
+  _orbitRaf = null;
+  _orbitLastTs = 0;
+}
+
+function tickOrbit(ts) {
+  if (!state.autoOrbit || state.viewMode !== "3d" || state.source === "logit_lens") {
+    stopOrbitLoop();
+    return;
+  }
+  if (_orbitLastTs > 0) {
+    const dt = Math.min(0.08, Math.max(0.0, (ts - _orbitLastTs) / 1000));
+    const speed = 0.36;
+    const showingExperts = state.isMoE && state.source === "experts";
+    if (showingExperts) {
+      if (!moeRenderer._dragging) {
+        moeRenderer.yaw += dt * speed;
+        moeRenderer.render();
+      }
+    } else if (!neuronRenderer._dragging && !neuronRenderer._painting) {
+      neuronRenderer.yaw += dt * speed;
+      neuronRenderer.render();
+    }
+  }
+  _orbitLastTs = ts;
+  if (typeof requestAnimationFrame === "function") {
+    _orbitRaf = requestAnimationFrame(tickOrbit);
+  }
+}
+
+function setAutoOrbit(enabled) {
+  state.autoOrbit = Boolean(enabled);
+  if (btnAutoOrbit) {
+    btnAutoOrbit.classList.toggle("active", state.autoOrbit);
+  }
+  if (state.autoOrbit && state.viewMode === "3d" && state.source !== "logit_lens") {
+    if (_orbitRaf === null && typeof requestAnimationFrame === "function") {
+      _orbitLastTs = 0;
+      _orbitRaf = requestAnimationFrame(tickOrbit);
+    }
+  } else {
+    stopOrbitLoop();
+  }
+}
+
+function setViewMode(nextMode) {
+  state.viewMode = nextMode === "3d" ? "3d" : "2d";
+  document.querySelectorAll("[data-view-mode]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.viewMode === state.viewMode);
+  });
+  neuronRenderer.mode = state.viewMode;
+  moeRenderer.mode = state.viewMode;
+  syncPrimaryCanvasVisibility();
+  neuronRenderer.render();
+  moeRenderer.render();
+  if (state.viewMode === "3d" && state.autoOrbit) {
+    setAutoOrbit(true);
+  } else {
+    stopOrbitLoop();
+  }
+}
+
+function syncTopologyButtons() {
+  document.querySelectorAll("[data-topology]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.topology === state.topologyMode);
+  });
+}
+
+function applyActiveTopology(targetSrc = null) {
+  const effSrc = targetSrc || getActiveNeuronTarget();
+  if (state.topologyMode === "index") {
+    neuronRenderer.setPermutation(null);
+    return;
+  }
+  const bucket = state.topologies[state.topologyMode];
+  const entry = bucket ? bucket[effSrc] : null;
+  if (entry && entry.perm) {
+    neuronRenderer.setPermutation(entry.perm, {
+      shared: entry.shared,
+      nLayers: entry.nLayers,
+      nNeurons: entry.nNeurons,
+    });
+  } else {
+    neuronRenderer.setPermutation(null);
+  }
+}
+
+function setTopologyMode(mode) {
+  const valid = mode === "weights" || mode === "coact" ? mode : "index";
+  state.topologyMode = valid;
+  state.topologyNotice = "";
+  syncTopologyButtons();
+
+  const effSrc = getActiveNeuronTarget();
+  if (valid === "index") {
+    neuronRenderer.setPermutation(null);
+    neuronHud.textContent = defaultHudText();
+    if (state.viewIndex >= 0 && state.frames[state.viewIndex]) {
+      showFrameAt(state.viewIndex, false);
+    }
+    return;
+  }
+
+  if (valid === "weights" && state.topologies.weights[effSrc]) {
+    applyActiveTopology(effSrc);
+    neuronHud.textContent = defaultHudText();
+    if (state.viewIndex >= 0 && state.frames[state.viewIndex]) {
+      showFrameAt(state.viewIndex, false);
+    }
+    return;
+  }
+
+  state.topologyNotice =
+    valid === "coact"
+      ? "Computing live co-activation cortical map..."
+      : "Computing model weight-geometry cortical map...";
+  neuronHud.textContent = state.topologyNotice;
+  sendJson({ type: "topology", mode: valid, source: effSrc });
+}
+
+function handleTopologyMessage(msg) {
+  const mode = msg.mode === "coact" ? "coact" : "weights";
+  const src = msg.source === "mlp" ? "mlp" : "residual";
+  const perm = decodeBase64Int32(msg.perm_i32_b64);
+  if (!perm) return;
+  state.topologies[mode][src] = {
+    perm,
+    shared: Boolean(msg.shared_across_layers),
+    nLayers: Number(msg.n_layers) || 0,
+    nNeurons: Number(msg.n_neurons) || 0,
+    method: msg.method || "",
+  };
+  state.topologyNotice = "";
+  if (state.topologyMode === mode && getActiveNeuronTarget() === src) {
+    applyActiveTopology(src);
+    if (state.viewIndex >= 0 && state.frames[state.viewIndex]) {
+      showFrameAt(state.viewIndex, false);
+    }
+  }
+  neuronHud.textContent = defaultHudText();
+}
+
+function ensureSteerOverlay(target) {
+  if (!state.modelInfo) return null;
+  const nLayers = state.modelInfo.n_layers || neuronRenderer.nLayers;
+  const nNeurons =
+    target === "mlp"
+      ? state.modelInfo.mlp_dim || neuronRenderer.nNeurons
+      : state.modelInfo.hidden_dim || neuronRenderer.nNeurons;
+  if (nLayers <= 0 || nNeurons <= 0) return null;
+  const cur = state.steerOverlays[target];
+  if (!cur || cur.length !== nLayers * nNeurons) {
+    state.steerOverlays[target] = new Uint8Array(nLayers * nNeurons);
+  }
+  return { buf: state.steerOverlays[target], nLayers, nNeurons };
+}
+
+function syncSteeringOverlayToRenderer(targetSrc = null) {
+  const effSrc = targetSrc || getActiveNeuronTarget();
+  const map = state.steerMaps[effSrc];
+  const info = ensureSteerOverlay(effSrc);
+  if (!info || !map || map.size === 0) {
+    neuronRenderer.setSteeringOverlay(null, 0, 0, false);
+    return;
+  }
+  neuronRenderer.setSteeringOverlay(info.buf, info.nLayers, info.nNeurons, true);
+}
+
+function recomputeLocalSteerSummary() {
+  const mlpCount = state.steerMaps.mlp.size;
+  const resCount = state.steerMaps.residual.size;
+  const layerSet = new Set();
+  for (const entry of state.steerMaps.mlp.values()) layerSet.add(entry.layer);
+  for (const entry of state.steerMaps.residual.values()) layerSet.add(entry.layer);
+  state.steerSummary = {
+    active_count: mlpCount + resCount,
+    mlp_count: mlpCount,
+    residual_count: resCount,
+    layers: Array.from(layerSet).sort((a, b) => a - b),
+  };
+}
+
+function syncSteeringUI() {
+  const count = state.steerSummary.active_count || 0;
+  const showingNeurons =
+    state.source !== "logit_lens" && !(state.isMoE && state.source === "experts");
+
+  if (btnBrushToggle) {
+    btnBrushToggle.classList.toggle("active", state.brushEnabled && showingNeurons);
+    btnBrushToggle.classList.toggle("has-steering", count > 0);
+    btnBrushToggle.textContent = count > 0 ? `Brush · ${count}` : "Brush";
+  }
+  if (steerActivePill) {
+    steerActivePill.classList.toggle("hidden", count === 0);
+    steerActivePill.textContent = `Steered: ${count}N`;
+  }
+  if (brushToolbar) {
+    brushToolbar.classList.toggle("hidden", !(state.brushEnabled && showingNeurons));
+  }
+  neuronCanvas.classList.toggle("brush-active", Boolean(state.brushEnabled && showingNeurons));
+  if (brushStrengthWrap) {
+    const dimStrength = state.brushMode === "ablate" || state.brushMode === "erase";
+    brushStrengthWrap.classList.toggle("disabled", dimStrength);
+  }
+  if (brushStatus) {
+    if (count > 0) {
+      const layerPreview = state.steerSummary.layers
+        .slice(0, 4)
+        .map((l) => `L${l}`)
+        .join(", ");
+      const more = state.steerSummary.layers.length > 4 ? "…" : "";
+      const targetTag = getActiveNeuronTarget().toUpperCase();
+      brushStatus.textContent = `${count} steered (${layerPreview}${more}) · Painting ${targetTag}`;
+    } else if (state.viewMode === "3d") {
+      brushStatus.textContent =
+        state.selectedLayer >= 0
+          ? `3D Slab L${String(state.selectedLayer).padStart(2, "0")} ready · Drag on slab to paint`
+          : "Select a layer on the rail to paint its 3D slab";
+    } else {
+      brushStatus.textContent = "Drag on canvas to paint causal interventions · Shift+drag pans";
+    }
+  }
+}
+
+function setBrushEnabled(enabled) {
+  state.brushEnabled = Boolean(enabled);
+  neuronRenderer.brushEnabled = state.brushEnabled;
+  syncSteeringUI();
+  neuronHud.textContent = defaultHudText();
+  neuronRenderer.resize();
+}
+
+function setBrushMode(mode) {
+  const valid = ["excite", "suppress", "ablate", "erase"].includes(mode) ? mode : "excite";
+  state.brushMode = valid;
+  neuronRenderer.brushMode = valid;
+  document.querySelectorAll("[data-brush-mode]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.brushMode === valid);
+  });
+  syncSteeringUI();
+  neuronHud.textContent = defaultHudText();
+}
+
+function handleBrushStroke(entries) {
+  if (!entries || !entries.length) return;
+  const target = getActiveNeuronTarget();
+  const map = state.steerMaps[target];
+  const overlayInfo = ensureSteerOverlay(target);
+  const nNeurons = overlayInfo ? overlayInfo.nNeurons : neuronRenderer.nNeurons;
+
+  for (const item of entries) {
+    const key = `${item.layer}:${item.neuron}`;
+    const idx = item.layer * nNeurons + item.neuron;
+    if (item.mode === "erase") {
+      map.delete(key);
+      if (overlayInfo && idx >= 0 && idx < overlayInfo.buf.length) {
+        overlayInfo.buf[idx] = STEER_CODE.none;
+      }
+    } else {
+      map.set(key, item);
+      if (overlayInfo && idx >= 0 && idx < overlayInfo.buf.length) {
+        overlayInfo.buf[idx] = STEER_CODE[item.mode] || STEER_CODE.excite;
+      }
+    }
+  }
+
+  recomputeLocalSteerSummary();
+  syncSteeringOverlayToRenderer(target);
+  syncSteeringUI();
+  sendJson({ type: "steer", op: "paint", target, entries });
+}
+
+function clearSteering(target = "all") {
+  if (target === "all" || target === "mlp") {
+    state.steerMaps.mlp.clear();
+    if (state.steerOverlays.mlp) state.steerOverlays.mlp.fill(0);
+  }
+  if (target === "all" || target === "residual") {
+    state.steerMaps.residual.clear();
+    if (state.steerOverlays.residual) state.steerOverlays.residual.fill(0);
+  }
+  recomputeLocalSteerSummary();
+  syncSteeringOverlayToRenderer();
+  syncSteeringUI();
+  sendJson({ type: "steer", op: "clear", target });
+}
+
 function syncPrimaryCanvasVisibility() {
   const showingLens = state.source === "logit_lens";
   const showingExperts = !showingLens && state.isMoE && state.source === "experts";
@@ -415,25 +800,43 @@ function syncPrimaryCanvasVisibility() {
   neuronCanvas.classList.toggle("hidden", !showingNeurons);
 
   viewModeGroup.classList.toggle("hidden", showingLens);
+  if (btnAutoOrbit) {
+    btnAutoOrbit.classList.toggle("hidden", showingLens || state.viewMode !== "3d");
+  }
   moeDisplayGroup.classList.toggle("hidden", !showingExperts);
   lensDisplayGroup.classList.toggle("hidden", !showingLens);
   lensMetricSelect.classList.toggle("hidden", !(showingLens && state.lensDisplay === "grid"));
+  if (topologyGroup) {
+    topologyGroup.classList.toggle("hidden", !showingNeurons || !state.hasTopology);
+  }
   normGroup.classList.toggle("hidden", !showingNeurons);
   colormapSelect.classList.toggle("hidden", showingLens);
   gainSliderWrap.classList.toggle("hidden", showingLens);
   gateSliderWrap.classList.toggle("hidden", !showingNeurons);
   trailSliderWrap.classList.toggle("hidden", showingLens);
+  if (btnBrushToggle) {
+    btnBrushToggle.classList.toggle("hidden", !showingNeurons || !state.hasSteering);
+  }
 
   layerRail.classList.toggle("moe-aligned", showingExperts && state.viewMode === "2d");
   layerRail.classList.toggle("lens-aligned", showingLens);
   syncLayerRailViewport();
+  syncSteeringUI();
 
   if (showingLens) {
     primaryPanelTitle.textContent =
       state.lensDisplay === "grid" ? "LOGIT LENS · TOKEN × LAYER MATRIX" : "LIVE LOGIT LENS · LAYER CASCADE";
   } else if (showingExperts) {
+    if (state.isArt) {
+      primaryPanelTitle.textContent =
+        state.viewMode === "3d" ? "3D MOE PARTICLE CONSTELLATIONS" : "MOE CONSTELLATION MATRIX";
+    } else {
+      primaryPanelTitle.textContent =
+        state.viewMode === "3d" ? "3D MOE EXPERT STACK" : "MOE EXPERT ROUTING MATRIX";
+    }
+  } else if (state.isArt) {
     primaryPanelTitle.textContent =
-      state.viewMode === "3d" ? "3D MOE EXPERT STACK" : "MOE EXPERT ROUTING MATRIX";
+      state.viewMode === "3d" ? "3D VOLUMETRIC HOLOGRAM STACK" : "2D HOLOGRAM FIELD MATRIX";
   } else {
     primaryPanelTitle.textContent = "NEURON ACTIVATION MATRIX";
   }
@@ -464,15 +867,31 @@ function setSource(src, notifyServer = true) {
     sendJson({ type: "config", source: src });
   }
   if (curFrame) {
+    if (
+      (src === "mlp" || src === "residual") &&
+      state.topologyMode === "weights" &&
+      !state.topologies.weights[src]
+    ) {
+      sendJson({ type: "topology", mode: "weights", source: src });
+    }
     showFrameAt(state.viewIndex, false);
+  } else if (src === "mlp" || src === "residual") {
+    syncSteeringOverlayToRenderer(src);
+    if (state.topologyMode !== "index") {
+      if (state.topologies[state.topologyMode][src]) {
+        applyActiveTopology(src);
+      } else {
+        sendJson({ type: "topology", mode: state.topologyMode, source: src });
+      }
+    }
   }
 }
 
-function configurePresetsForModel(isMoE) {
-  if (!isMoE) return;
-  promptInput.value = MOE_PRESETS[0].prompt;
+function installPresets(presets) {
+  if (!presets || !presets.length) return;
+  promptInput.value = presets[0].prompt;
   presetGroup.innerHTML = "";
-  for (const item of MOE_PRESETS) {
+  for (const item of presets) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "btn-chip";
@@ -486,13 +905,62 @@ function configurePresetsForModel(isMoE) {
   }
 }
 
+function configurePresetsForModel(isMoE, isArt = false) {
+  if (isArt) {
+    installPresets(ART_PRESETS);
+    return;
+  }
+  if (!isMoE) return;
+  installPresets(MOE_PRESETS);
+}
+
 function populateModelSelectors(info) {
   state.modelInfo = info;
+  state.isArt = info.mode === "art";
   state.isMoE = Boolean(info.is_moe && info.n_experts > 0);
   state.hasLogitLens = info.has_logit_lens !== false;
+  state.hasTopology = info.has_topology !== false;
+  state.hasSteering = info.has_steering !== false;
   btnSourceLens.classList.toggle("hidden", !state.hasLogitLens);
 
-  if (state.isMoE) {
+  // Reset cached topologies & steering overlays when model dimensions change
+  state.topologies.weights = { mlp: null, residual: null };
+  state.topologies.coact = { mlp: null, residual: null };
+  state.steerOverlays = { mlp: null, residual: null };
+
+  if (state.isArt) {
+    modelBadge.textContent =
+      `${info.model_id} · ${info.n_layers}L × 128×${Math.ceil((info.mlp_dim || 8192) / 128)} Voxels · ${info.n_experts}E Constellations`;
+    statNeuronsLabel.textContent = "HOLOGRAM VOXELS";
+    statNeurons.textContent = (info.total_mlp_neurons || info.n_layers * info.mlp_dim || 0).toLocaleString();
+    metricMoeRouting.classList.remove("hidden");
+
+    btnSourceExperts.classList.remove("hidden");
+    btnSourceExperts.textContent = "MoE Constellations";
+    btnSourceMlp.textContent = "3D Hologram";
+    inspectorPanelTitle.textContent = "MOE TELEMETRY";
+    inspectorPanelHint.classList.add("hidden");
+    moeInspectorTabs.classList.remove("hidden");
+    moeTelemetryBox.classList.remove("hidden");
+
+    moeRenderer.nLayers = info.n_layers;
+    moeRenderer.nExperts = info.n_experts;
+    moeRenderer.topK = info.moe_top_k;
+    moeRenderer.moeLayers = info.moe_layers || [];
+    neuronDimsLabel.textContent = `${info.n_layers}L × ${(info.mlp_dim || 0).toLocaleString()}V · HOLOGRAM`;
+
+    configurePresetsForModel(true, true);
+    state.maxTps = 24;
+    if (speedSelect) speedSelect.value = "24";
+    neuronRenderer.trail = 0.65;
+    moeRenderer.trail = 0.65;
+    const trailEl = $("trail-slider");
+    if (trailEl) trailEl.value = "0.65";
+
+    setSource("mlp", false);
+    setViewMode("3d");
+    setAutoOrbit(true);
+  } else if (state.isMoE) {
     const sharedTag = info.has_shared_expert ? "+S" : "";
     modelBadge.textContent =
       `${info.model_id} · ${info.n_layers}L · ${info.n_experts}E (Top-${info.moe_top_k}${sharedTag}) · ${info.n_heads}H · ${info.device.toUpperCase()}`;
@@ -501,6 +969,7 @@ function populateModelSelectors(info) {
     metricMoeRouting.classList.remove("hidden");
 
     btnSourceExperts.classList.remove("hidden");
+    btnSourceExperts.textContent = "MoE Experts";
     btnSourceMlp.textContent = "MoE MLP";
     inspectorPanelTitle.textContent = "MOE TELEMETRY";
     inspectorPanelHint.classList.add("hidden");
@@ -513,7 +982,7 @@ function populateModelSelectors(info) {
     moeRenderer.moeLayers = info.moe_layers || [];
     neuronDimsLabel.textContent = `${info.n_layers}L × ${info.n_experts}E · Top-${info.moe_top_k}`;
 
-    configurePresetsForModel(true);
+    configurePresetsForModel(true, false);
     setSource("experts", false);
   } else {
     const totalN = (info.total_mlp_neurons || info.n_layers * info.mlp_dim || 0).toLocaleString();
@@ -591,6 +1060,8 @@ function setSelectedLayer(layer) {
   lensRenderer.render();
   attnRenderer.refresh();
   updateAttnScopeLabel();
+  syncSteeringUI();
+  neuronHud.textContent = defaultHudText();
 
   if (state.viewIndex >= 0 && state.frames[state.viewIndex]) {
     const curFrame = state.frames[state.viewIndex];
@@ -1201,13 +1672,30 @@ function showFrameAt(index, autoScroll = true, opts = {}) {
     const pendingCue = nextDiffers
       ? ` · next: ${state.source.toUpperCase()} (${state.normMode})`
       : "";
+    const topoCue =
+      state.topologyMode === "weights"
+        ? " · CORTICAL (WEIGHTS)"
+        : state.topologyMode === "coact"
+          ? " · CORTICAL (CO-ACT)"
+          : "";
+    const steerCue =
+      m.steering && m.steering.active_count > 0 ? ` · STEERED (${m.steering.active_count}N)` : "";
+    const sceneCue = m.art_scene ? ` · ${m.art_scene}` : "";
     neuronDimsLabel.textContent =
-      `${m.n_layers}L × ${m.n_neurons.toLocaleString()}N · ${capturedSrc.toUpperCase()} (${capturedNorm})${pendingCue}`;
+      `${m.n_layers}L × ${m.n_neurons.toLocaleString()}N · ${capturedSrc.toUpperCase()} (${capturedNorm})${topoCue}${steerCue}${sceneCue}${pendingCue}`;
   }
 
   syncSourceAndNormButtons(frame);
 
   if (!isSameFrame) {
+    if (prevFrame === null || neuronConfigChanged) {
+      if (state.topologyMode !== "index") {
+        applyActiveTopology(capturedSrc);
+      }
+      if (state.steerMaps[capturedSrc] && state.steerMaps[capturedSrc].size > 0) {
+        syncSteeringOverlayToRenderer(capturedSrc);
+      }
+    }
     neuronRenderer.updateFrame(frame.neurons, m.n_layers, m.n_neurons, {
       clearTrail: clearNeuronTrail,
     });
@@ -1285,6 +1773,12 @@ function connectWebSocket() {
       state.frames = [];
       state.viewIndex = -1;
       state.lastRenderedFrame = null;
+      state.topologies.coact = { mlp: null, residual: null };
+      if (state.topologyMode === "coact") {
+        state.topologyMode = "index";
+        syncTopologyButtons();
+        neuronRenderer.setPermutation(null);
+      }
 
       state.token0IsSpecial =
         msg.token0_is_special !== undefined ? Boolean(msg.token0_is_special) : true;
@@ -1305,6 +1799,21 @@ function connectWebSocket() {
       updateAttnScopeLabel();
       setConnStatus("streaming", "Streaming");
       updateTransportButtons();
+    } else if (msg.type === "topology") {
+      handleTopologyMessage(msg);
+    } else if (msg.type === "topology_status") {
+      if (!msg.ok && msg.message) {
+        state.topologyNotice = msg.message;
+        if (state.topologyMode === msg.mode) {
+          state.topologyMode = "index";
+          syncTopologyButtons();
+          neuronRenderer.setPermutation(null);
+        }
+        neuronHud.textContent = msg.message;
+      }
+    } else if (msg.type === "steering_state" && msg.summary) {
+      state.steerSummary = msg.summary;
+      syncSteeringUI();
     } else if (msg.type === "session_end" || msg.type === "stopped") {
       state.streaming = false;
       state.paused = false;
@@ -1336,7 +1845,7 @@ function triggerGenerate() {
   sendJson({
     type: "generate",
     prompt,
-    max_new_tokens: 128,
+    max_new_tokens: state.isArt ? 320 : 128,
     source: state.source,
     norm_mode: state.normMode,
     logit_lens: state.hasLogitLens,
@@ -1383,22 +1892,72 @@ btnLive.addEventListener("click", () => {
 // Panel 1 controls
 document.querySelectorAll("[data-view-mode]").forEach((btn) => {
   btn.addEventListener("click", () => {
-    document.querySelectorAll("[data-view-mode]").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
-    state.viewMode = btn.dataset.viewMode;
-    neuronRenderer.mode = state.viewMode;
-    moeRenderer.mode = state.viewMode;
-    syncPrimaryCanvasVisibility();
-    neuronRenderer.render();
-    moeRenderer.render();
+    setViewMode(btn.dataset.viewMode);
   });
 });
+
+if (btnAutoOrbit) {
+  btnAutoOrbit.addEventListener("click", () => {
+    setAutoOrbit(!state.autoOrbit);
+  });
+}
 
 document.querySelectorAll("[data-source]").forEach((btn) => {
   btn.addEventListener("click", () => {
     setSource(btn.dataset.source, true);
   });
 });
+
+document.querySelectorAll("[data-topology]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    setTopologyMode(btn.dataset.topology);
+  });
+});
+
+if (btnBrushToggle) {
+  btnBrushToggle.addEventListener("click", () => {
+    setBrushEnabled(!state.brushEnabled);
+  });
+}
+
+if (steerActivePill) {
+  steerActivePill.addEventListener("click", () => {
+    if (state.source === "logit_lens" || (state.isMoE && state.source === "experts")) {
+      setSource(getActiveNeuronTarget(), true);
+    }
+    setBrushEnabled(true);
+  });
+}
+
+document.querySelectorAll("[data-brush-mode]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    setBrushMode(btn.dataset.brushMode);
+  });
+});
+
+if (brushRadiusSlider) {
+  brushRadiusSlider.addEventListener("input", () => {
+    const v = Number(brushRadiusSlider.value);
+    state.brushRadius = v;
+    neuronRenderer.brushRadius = v;
+    if (brushRadiusVal) brushRadiusVal.textContent = String(v);
+  });
+}
+
+if (brushStrengthSlider) {
+  brushStrengthSlider.addEventListener("input", () => {
+    const v = Number(brushStrengthSlider.value);
+    state.brushStrength = v;
+    neuronRenderer.brushStrength = v;
+    if (brushStrengthVal) brushStrengthVal.textContent = `${v.toFixed(1)}σ`;
+  });
+}
+
+if (btnClearSteer) {
+  btnClearSteer.addEventListener("click", () => {
+    clearSteering("all");
+  });
+}
 
 document.querySelectorAll("[data-moe-display]").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -1587,16 +2146,15 @@ window.addEventListener("keydown", (e) => {
     const nextSrc = state.source === "logit_lens" ? state.prevNonLensSource : "logit_lens";
     setSource(nextSrc, true);
   } else if (e.key === "3" && state.source !== "logit_lens") {
-    const nextMode = state.viewMode === "2d" ? "3d" : "2d";
-    state.viewMode = nextMode;
-    document.querySelectorAll("[data-view-mode]").forEach((b) => {
-      b.classList.toggle("active", b.dataset.viewMode === nextMode);
-    });
-    neuronRenderer.mode = nextMode;
-    moeRenderer.mode = nextMode;
-    syncPrimaryCanvasVisibility();
-    neuronRenderer.render();
-    moeRenderer.render();
+    setViewMode(state.viewMode === "2d" ? "3d" : "2d");
+  } else if ((e.key === "o" || e.key === "O") && state.viewMode === "3d" && state.source !== "logit_lens") {
+    setAutoOrbit(!state.autoOrbit);
+  } else if ((e.key === "b" || e.key === "B") && state.hasSteering) {
+    const showingNeurons =
+      state.source !== "logit_lens" && !(state.isMoE && state.source === "experts");
+    if (showingNeurons) {
+      setBrushEnabled(!state.brushEnabled);
+    }
   }
 });
 

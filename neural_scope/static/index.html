@@ -74,6 +74,7 @@
           <span>Cadence</span>
           <select id="speed-select">
             <option value="0">Max</option>
+            <option value="24">24 t/s</option>
             <option value="12" selected>12 t/s</option>
             <option value="4">4 t/s</option>
             <option value="1.5">1.5 t/s</option>
@@ -97,6 +98,7 @@
             <div class="panel-title-group">
               <h2 class="panel-title" id="primary-panel-title">NEURON ACTIVATION MATRIX</h2>
               <span class="panel-hint" id="neuron-dims-label">36L × 9,728N</span>
+              <button type="button" id="steer-active-pill" class="steer-active-pill hidden" title="Active causal neuron steering — click to open Brush controls">Steered: 0N</button>
             </div>
 
             <div class="panel-tools">
@@ -104,6 +106,8 @@
                 <button type="button" class="seg-btn active" data-view-mode="2d">2D Matrix</button>
                 <button type="button" class="seg-btn" data-view-mode="3d">3D Stack</button>
               </div>
+
+              <button type="button" id="btn-auto-orbit" class="btn-mini hidden" title="Toggle smooth 3D auto-orbit rotation (O)">Orbit</button>
 
               <div class="seg-group" role="group" aria-label="Activation source" id="source-group">
                 <button type="button" class="seg-btn hidden" data-source="experts" id="btn-source-experts">MoE Experts</button>
@@ -130,6 +134,13 @@
                 <option value="kl">KL → Final</option>
               </select>
 
+              <!-- Cortical / Topographic Neuron Sorting -->
+              <div class="seg-group" role="group" aria-label="Cortical topology layout" id="topology-group">
+                <button type="button" class="seg-btn active" data-topology="index" title="Canonical raw neuron index order (0..N-1)">Index</button>
+                <button type="button" class="seg-btn" data-topology="weights" title="Cortical map sorted by model weight geometry (Procrustes-aligned across layers)">Weights</button>
+                <button type="button" class="seg-btn" data-topology="coact" title="Live cortical map clustered from streamed session co-activations (click again to refresh)">Co-Act</button>
+              </div>
+
               <div class="seg-group" role="group" aria-label="Normalization mode" id="norm-group">
                 <button type="button" class="seg-btn active" data-norm="delta" title="Z-score delta from running per-neuron EMA (strips static outliers)">Delta Z</button>
                 <button type="button" class="seg-btn" data-norm="raw" title="Signed compressed raw magnitude (reveals massive activation columns)">Raw</button>
@@ -155,8 +166,37 @@
                 <input id="trail-slider" type="range" min="0.0" max="0.85" step="0.05" value="0.55" />
               </label>
 
+              <button type="button" id="btn-brush-toggle" class="btn-mini btn-brush" title="Toggle interactive activation steering brush (B)">Brush</button>
+
               <button type="button" id="btn-reset-view" class="btn-mini" title="Reset zoom/orbit & pinned expert (R)">Reset</button>
             </div>
+          </div>
+
+          <!-- Interactive Steering Brush Bar (shown when Brush mode is enabled) -->
+          <div class="brush-toolbar hidden" id="brush-toolbar">
+            <span class="brush-label">STEER BRUSH</span>
+            <div class="seg-group" role="group" aria-label="Brush intervention mode" id="brush-mode-group">
+              <button type="button" class="seg-btn active brush-excite" data-brush-mode="excite" title="Additive positive excitation (+σ)">+ Excite</button>
+              <button type="button" class="seg-btn brush-suppress" data-brush-mode="suppress" title="Additive negative suppression (−σ)">− Suppress</button>
+              <button type="button" class="seg-btn brush-ablate" data-brush-mode="ablate" title="Clamp selected neurons strictly to 0.0 (zero ablation)">0 Ablate</button>
+              <button type="button" class="seg-btn" data-brush-mode="erase" title="Erase steering interventions under cursor">Erase</button>
+            </div>
+
+            <label class="mini-slider" title="Brush footprint radius (zoom in for single-neuron precision)">
+              <span>Size</span>
+              <input id="brush-radius-slider" type="range" min="1" max="24" step="1" value="4" />
+              <span class="slider-readout" id="brush-radius-val">4</span>
+            </label>
+
+            <label class="mini-slider" id="brush-strength-wrap" title="Steering amplitude in layer standard deviations (σ)">
+              <span>Power</span>
+              <input id="brush-strength-slider" type="range" min="0.5" max="8.0" step="0.5" value="3.0" />
+              <span class="slider-readout" id="brush-strength-val">3.0σ</span>
+            </label>
+
+            <span class="brush-status" id="brush-status">Drag on canvas to paint causal interventions · Shift+drag pans</span>
+
+            <button type="button" id="btn-clear-steer" class="btn-mini btn-clear-steer" title="Clear all active steering interventions">Clear All</button>
           </div>
 
           <div class="neuron-stage">
@@ -311,6 +351,8 @@
             <span class="roadmap-badge active">MoE Routing</span>
             <span class="roadmap-badge active">Attention Arcs</span>
             <span class="roadmap-badge active">Logit Lens</span>
+            <span class="roadmap-badge active">Cortical Map</span>
+            <span class="roadmap-badge active">Steering</span>
             <span class="roadmap-badge next" title="Plug-in Sparse Autoencoder (SAE) feature overlays">SAE · Next</span>
           </div>
         </section>

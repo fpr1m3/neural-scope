@@ -57,7 +57,7 @@ Neural Scope is organized into a live telemetry header, a transport/time-travel 
 | **6** | **Quick Presets** | One-click prompts tailored to the loaded model type that fill the input and immediately start streaming:<br>• **MoE models**: `Think + Code`, `Math Proof`, `Story`<br>• **Dense models**: `Induction`, `Code`, `Metaphor` |
 | **7** | **Generate / Stop** | **Generate** starts a new generation run (up to 128 new tokens by default), clearing previous frames and resetting trails/pinned experts. **Stop** immediately halts active generation while preserving all captured frames for timeline inspection. |
 | **8** | **Pause / Resume & Step** | **Pause / Resume** (`Space`) freezes or resumes the inference loop mid-generation without losing KV cache state. **Step** advances generation by **exactly 1 token** while paused—ideal for single-frame dissection. |
-| **9** | **Cadence** | Throttles the token streaming rate (`Max`, `12 t/s` default, `4 t/s`, `1.5 t/s`) so you can visually follow activation waves and expert switches in real time. Can be changed live mid-stream. |
+| **9** | **Cadence** | Throttles the token streaming rate (`Max`, `24 t/s`, `12 t/s` default, `4 t/s`, `1.5 t/s`) so you can visually follow activation waves and expert switches in real time. Can be changed live mid-stream. |
 | **10** | **Timeline Scrubber & LIVE** | Drag the **Timeline** slider (or use `←` / `→`) to time-travel across the last **256 captured frames**. Scrubbing disengages `LIVE` follow mode and updates every panel—current routing, cumulative MoE session heatmap up to that exact token, neuron matrix, attention arcs, and Logit Lens—with phosphor trails cleared so stale frames never bleed in. Click **LIVE** to snap back to the latest token and resume auto-following. |
 
 ---
@@ -72,6 +72,8 @@ Keyboard shortcuts work globally whenever the cursor is not inside the Prompt In
 | `←` / `→` | Scrub backward / forward one frame in the 256-frame history buffer |
 | `↑` / `↓` | Solo the previous / next transformer layer (wraps around `L00` ↔ `L{N-1}`, synced across Primary Observatory, Attention Arcs, Logit Lens, and Right Inspector) |
 | `3` | Toggle **2D Matrix** ↔ **3D Stack** (active in `MoE Experts`, `MLP`, and `Residual` views) |
+| `O` | Toggle smooth **3D Auto-Orbit** rotation while in 3D Stack mode |
+| `B` | Toggle **Interactive Steering Brush** (`+ Excite`, `− Suppress`, `0 Ablate`, `Erase`) in Neuron Matrix view |
 | `L` | Toggle **Live Logit Lens** on/off (returns to your previously active non-lens source when toggled off) |
 | `R` | **Reset**: clears zoom/pan/3D orbit, un-solos the selected layer, clears any pinned expert, and clears neuron highlight beacons |
 

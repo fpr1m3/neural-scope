@@ -184,13 +184,13 @@ html, body {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: 1 1 540px;
-  min-width: 300px;
+  flex: 1 1 auto;
+  max-width: 100%;
 }
 
 .prompt-input {
-  flex: 1;
-  min-width: 180px;
+  flex: 1 1 200px;
+  min-width: 160px;
   height: 32px;
   padding: 0 10px;
   border-radius: 6px;
@@ -210,6 +210,7 @@ html, body {
 .preset-group {
   display: flex;
   gap: 4px;
+  flex-shrink: 0;
 }
 
 .btn, .btn-chip, .btn-mini, .seg-btn {
@@ -260,10 +261,12 @@ html, body {
 
 .btn-chip {
   height: 28px;
-  padding: 0 8px;
+  padding: 0 7px;
   border-radius: 5px;
   font-size: 11px;
   color: var(--text-dim);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .transport-group {
@@ -417,6 +420,7 @@ html, body {
 
 .seg-group {
   display: inline-flex;
+  flex-shrink: 0;
   border-radius: 5px;
   overflow: hidden;
   border: 1px solid var(--border-hi);
@@ -430,6 +434,7 @@ html, body {
   padding: 4px 8px;
   font-size: 11px;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .seg-btn:last-child {
@@ -601,6 +606,10 @@ html, body {
 
 .canvas-hud-left {
   left: 10px;
+  max-width: calc(100% - 155px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .canvas-hud-right {
@@ -1223,6 +1232,122 @@ html, body {
   border: 1px solid rgba(28, 37, 54, 0.9);
 }
 
+/* Cortical Topology, 3D Auto-Orbit & Interactive Steering Brush */
+.btn-mini.active {
+  background: rgba(56, 232, 255, 0.16);
+  border-color: rgba(56, 232, 255, 0.55);
+  color: var(--cyan);
+}
+
+.btn-brush.active {
+  background: rgba(255, 190, 60, 0.18);
+  border-color: rgba(255, 190, 60, 0.65);
+  color: var(--amber);
+  box-shadow: 0 0 10px rgba(255, 190, 60, 0.22);
+}
+
+.btn-brush.has-steering:not(.active) {
+  border-color: rgba(255, 190, 60, 0.55);
+  color: var(--amber);
+}
+
+.steer-active-pill {
+  border: 1px solid rgba(255, 190, 60, 0.58);
+  background: rgba(255, 190, 60, 0.15);
+  color: var(--amber);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.steer-active-pill:hover {
+  background: rgba(255, 190, 60, 0.26);
+  border-color: var(--amber);
+}
+
+.brush-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  padding: 5px 10px;
+  border-bottom: 1px solid rgba(255, 190, 60, 0.26);
+  background: linear-gradient(90deg, rgba(255, 190, 60, 0.08), rgba(14, 19, 31, 0.92) 45%);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.brush-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  color: var(--amber);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.seg-btn.brush-excite.active {
+  background: rgba(255, 190, 60, 0.2);
+  color: var(--amber);
+}
+
+.seg-btn.brush-suppress.active {
+  background: rgba(56, 232, 255, 0.2);
+  color: var(--cyan);
+}
+
+.seg-btn.brush-ablate.active {
+  background: rgba(245, 82, 148, 0.22);
+  color: #ff7ab0;
+}
+
+.slider-readout {
+  min-width: 28px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.mini-slider.disabled {
+  opacity: 0.42;
+}
+
+.brush-toolbar > .mini-slider {
+  flex-shrink: 0;
+}
+
+.brush-status {
+  flex: 1 1 0;
+  min-width: 0;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.btn-clear-steer {
+  flex-shrink: 0;
+  border-color: rgba(255, 93, 108, 0.42);
+  color: #ff8e99;
+  background: rgba(255, 93, 108, 0.1);
+}
+
+.btn-clear-steer:hover {
+  border-color: var(--danger);
+  color: #ffb0b8;
+}
+
+#neuron-canvas.brush-active {
+  cursor: cell;
+}
+
 @media (max-width: 1100px) {
   .observatory {
     grid-template-columns: 1fr;
@@ -1230,5 +1355,12 @@ html, body {
   }
   .inspector-column {
     grid-template-rows: auto;
+  }
+}
+
+@media (max-width: 960px) {
+  .prompt-form,
+  .preset-group {
+    flex-wrap: wrap;
   }
 }

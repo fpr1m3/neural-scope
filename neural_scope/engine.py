@@ -20,6 +20,8 @@ from typing import Any, AsyncIterator
 import numpy as np
 
 from neural_scope.protocol import ActivationFrame
+from neural_scope.steering import SteeringManager, SteeringSnapshot, apply_steering_numpy
+from neural_scope.topology import SLAB_COLS, compute_model_weight_topology
 
 
 @dataclass
@@ -50,6 +52,7 @@ class LiveControls:
     paused: bool = False
     step_once: bool = False
     stop_requested: bool = False
+    steering: SteeringManager = field(default_factory=SteeringManager)
     _wake_event: asyncio.Event = field(default_factory=asyncio.Event)
 
     def wake(self) -> None:
@@ -273,6 +276,7 @@ class PyTorchInferenceEngine:
         self.moe_layers = self.hooks.moe_layers
         self.has_logit_lens = self.hooks.has_logit_lens
         self._tok_cache: dict[int, str] = {}
+        self._topology_cache: dict[str, dict[str, Any]] = {}
 
         if self.is_moe:
             shared_str = " + shared" if self.has_shared_expert else ""
@@ -287,6 +291,18 @@ class PyTorchInferenceEngine:
                 f"({self.n_layers * self.mlp_dim:,} total) | {self.hidden_dim} hidden | "
                 f"{self.n_heads}Q/{self.n_kv_heads}KV heads on {self.device.upper()}"
             )
+
+    def get_topology(self, source: str = "mlp") -> dict[str, Any]:
+        """Compute (and cache) deterministic cortical weight-geometry permutation."""
+        eff_src = "mlp" if source == "mlp" else "residual"
+        cached = self._topology_cache.get(eff_src)
+        if cached is not None:
+            return cached
+        topo = compute_model_weight_topology(
+            self.model, self.hooks, source=eff_src, cols=SLAB_COLS
+        )
+        self._topology_cache[eff_src] = topo
+        return topo
 
     def info(self) -> dict[str, Any]:
         return {
@@ -308,6 +324,8 @@ class PyTorchInferenceEngine:
             "moe_layers": self.moe_layers,
             "has_logit_lens": self.has_logit_lens,
             "has_final_norm": self.hooks.has_final_norm,
+            "has_topology": True,
+            "has_steering": True,
         }
 
     def _encode_prompt(self, cfg: GenerationConfig) -> list[int]:
@@ -381,6 +399,8 @@ class PyTorchInferenceEngine:
         def _prefill_step():
             t0 = time.perf_counter()
             self.hooks.clear_step()
+            steer_snap = controls.steering.snapshot()
+            self.hooks.set_steering(steer_snap)
             req_source = controls.source
             req_norm = "raw" if controls.norm_mode == "raw" else "delta"
             req_lens = controls.logit_lens
@@ -417,138 +437,32 @@ class PyTorchInferenceEngine:
             sampled_info["text"] = self._decode_token(next_id)
             if collected.logit_lens is not None:
                 self._attach_logit_lens_tokens(collected.logit_lens)
-            return past_kv_out, collected, attn_u8, attn_offset, next_id, top5, sampled_info, dt_ms
+            return past_kv_out, collected, attn_u8, attn_offset, next_id, top5, sampled_info, steer_snap, dt_ms
 
-        past_kv, collected, attn_u8, attn_offset, next_id, top5, sampled_info, dt_ms = await asyncio.to_thread(
-            _prefill_step
-        )
+        try:
+            (
+                past_kv,
+                collected,
+                attn_u8,
+                attn_offset,
+                next_id,
+                top5,
+                sampled_info,
+                steer_snap,
+                dt_ms,
+            ) = await asyncio.to_thread(_prefill_step)
 
-        prefill_meta: dict[str, Any] = {
-            "type": "frame",
-            "step": 0,
-            "token_index": len(prompt_ids) - 1,
-            "token_id": prompt_ids[-1],
-            "token_text": prompt_tokens[-1],
-            "is_prompt": True,
-            "seq_len": len(prompt_ids),
-            "attn_offset": attn_offset,
-            "step_ms": round(dt_ms, 2),
-            "tok_per_sec": round(1000.0 / max(dt_ms, 0.1), 1),
-            "source": collected.source,
-            "neuron_source": collected.source,
-            "norm_mode": collected.norm_mode,
-            "layer_stats": collected.layer_stats,
-            "top_neurons": collected.top_neurons,
-            "top_logits": top5,
-            "sampled_token": sampled_info,
-        }
-        if collected.moe is not None:
-            prefill_meta["moe"] = collected.moe
-        if collected.logit_lens is not None:
-            prefill_meta["logit_lens"] = collected.logit_lens
-
-        # Emit prefill boundary frame (last prompt token predicting first generated token)
-        yield ActivationFrame(
-            meta=prefill_meta,
-            neurons_u8=collected.neurons_u8,
-            attention_u8=attn_u8,
-            router_u8=collected.router_u8,
-        )
-
-        eos_ids = set()
-        if self.tokenizer.eos_token_id is not None:
-            if isinstance(self.tokenizer.eos_token_id, (list, tuple, set)):
-                eos_ids.update(self.tokenizer.eos_token_id)
-            else:
-                eos_ids.add(int(self.tokenizer.eos_token_id))
-        gen_cfg_eos = getattr(self.model.generation_config, "eos_token_id", None)
-        if gen_cfg_eos is not None:
-            if isinstance(gen_cfg_eos, (list, tuple, set)):
-                eos_ids.update(int(x) for x in gen_cfg_eos)
-            else:
-                eos_ids.add(int(gen_cfg_eos))
-
-        def _decode_step(cur_token_id: int, kv_cache: Any):
-            t0 = time.perf_counter()
-            self.hooks.clear_step()
-            req_source = controls.source
-            req_norm = "raw" if controls.norm_mode == "raw" else "delta"
-            req_lens = controls.logit_lens
-            inp = torch.tensor([[cur_token_id]], dtype=torch.long, device=self._input_device)
-            with torch.inference_mode():
-                fwd_kwargs = {
-                    "input_ids": inp,
-                    self._kv_arg_name: kv_cache,
-                    "use_cache": True,
-                    "output_attentions": True,
-                    "return_dict": True,
-                }
-                outputs = self.model(**fwd_kwargs)
-                last_logits = outputs.logits[0, -1, :]
-                collected_s = self.hooks.collect(
-                    source=req_source,
-                    norm_mode=req_norm,
-                    logit_lens=req_lens,
-                    final_logits=last_logits,
-                )
-                attn_s, offset_s = _pack_attentions(outputs.attentions, cfg.max_attn_tokens)
-                nxt_id, top5_s, sampled_s = _sample_next_token(
-                    last_logits,
-                    all_token_ids,
-                    cfg.temperature,
-                    cfg.top_p,
-                    cfg.top_k,
-                    cfg.repetition_penalty,
-                )
-                past_kv_s = outputs.past_key_values
-                del outputs
-            self.hooks.clear_step()
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            for item in top5_s:
-                item["text"] = self._decode_token(item["id"])
-            sampled_s["text"] = self._decode_token(nxt_id)
-            if collected_s.logit_lens is not None:
-                self._attach_logit_lens_tokens(collected_s.logit_lens)
-            return past_kv_s, collected_s, attn_s, offset_s, nxt_id, top5_s, sampled_s, elapsed_ms
-
-        ema_tps = 0.0
-        for step in range(1, cfg.max_new_tokens + 1):
-            if controls.stop_requested:
-                break
-
-            while controls.paused and not controls.step_once and not controls.stop_requested:
-                await asyncio.sleep(0.03)
-            if controls.stop_requested:
-                break
-            if controls.step_once:
-                controls.step_once = False
-
-            cur_id = next_id
-            cur_text = self._decode_token(cur_id)
-            all_token_ids.append(cur_id)
-
-            if cur_id in eos_ids and step > 1:
-                break
-
-            t_wall = time.perf_counter()
-            past_kv, collected, attn_u8, attn_offset, next_id, top5, sampled_info, dt_ms = await asyncio.to_thread(
-                _decode_step, cur_id, past_kv
-            )
-
-            inst_tps = 1000.0 / max(dt_ms, 0.1)
-            ema_tps = inst_tps if ema_tps == 0.0 else (0.75 * ema_tps + 0.25 * inst_tps)
-
-            frame_meta: dict[str, Any] = {
+            prefill_meta: dict[str, Any] = {
                 "type": "frame",
-                "step": step,
-                "token_index": len(all_token_ids) - 1,
-                "token_id": cur_id,
-                "token_text": cur_text,
-                "is_prompt": False,
-                "seq_len": len(all_token_ids),
+                "step": 0,
+                "token_index": len(prompt_ids) - 1,
+                "token_id": prompt_ids[-1],
+                "token_text": prompt_tokens[-1],
+                "is_prompt": True,
+                "seq_len": len(prompt_ids),
                 "attn_offset": attn_offset,
                 "step_ms": round(dt_ms, 2),
-                "tok_per_sec": round(ema_tps, 1),
+                "tok_per_sec": round(1000.0 / max(dt_ms, 0.1), 1),
                 "source": collected.source,
                 "neuron_source": collected.source,
                 "norm_mode": collected.norm_mode,
@@ -558,27 +472,158 @@ class PyTorchInferenceEngine:
                 "sampled_token": sampled_info,
             }
             if collected.moe is not None:
-                frame_meta["moe"] = collected.moe
+                prefill_meta["moe"] = collected.moe
             if collected.logit_lens is not None:
-                frame_meta["logit_lens"] = collected.logit_lens
+                prefill_meta["logit_lens"] = collected.logit_lens
+            if not steer_snap.is_empty:
+                prefill_meta["steering"] = steer_snap.summary()
 
+            # Emit prefill boundary frame (last prompt token predicting first generated token)
             yield ActivationFrame(
-                meta=frame_meta,
+                meta=prefill_meta,
                 neurons_u8=collected.neurons_u8,
                 attention_u8=attn_u8,
                 router_u8=collected.router_u8,
             )
 
-            if controls.max_tps > 0:
-                target_dt = 1.0 / controls.max_tps
-                remaining = target_dt - (time.perf_counter() - t_wall)
-                if remaining > 0.002:
-                    await asyncio.sleep(remaining)
+            eos_ids = set()
+            if self.tokenizer.eos_token_id is not None:
+                if isinstance(self.tokenizer.eos_token_id, (list, tuple, set)):
+                    eos_ids.update(self.tokenizer.eos_token_id)
+                else:
+                    eos_ids.add(int(self.tokenizer.eos_token_id))
+            gen_cfg_eos = getattr(self.model.generation_config, "eos_token_id", None)
+            if gen_cfg_eos is not None:
+                if isinstance(gen_cfg_eos, (list, tuple, set)):
+                    eos_ids.update(int(x) for x in gen_cfg_eos)
+                else:
+                    eos_ids.add(int(gen_cfg_eos))
 
-            if next_id in eos_ids:
-                break
+            def _decode_step(cur_token_id: int, kv_cache: Any):
+                t0 = time.perf_counter()
+                self.hooks.clear_step()
+                snap_s = controls.steering.snapshot()
+                self.hooks.set_steering(snap_s)
+                req_source = controls.source
+                req_norm = "raw" if controls.norm_mode == "raw" else "delta"
+                req_lens = controls.logit_lens
+                inp = torch.tensor([[cur_token_id]], dtype=torch.long, device=self._input_device)
+                with torch.inference_mode():
+                    fwd_kwargs = {
+                        "input_ids": inp,
+                        self._kv_arg_name: kv_cache,
+                        "use_cache": True,
+                        "output_attentions": True,
+                        "return_dict": True,
+                    }
+                    outputs = self.model(**fwd_kwargs)
+                    last_logits = outputs.logits[0, -1, :]
+                    collected_s = self.hooks.collect(
+                        source=req_source,
+                        norm_mode=req_norm,
+                        logit_lens=req_lens,
+                        final_logits=last_logits,
+                    )
+                    attn_s, offset_s = _pack_attentions(outputs.attentions, cfg.max_attn_tokens)
+                    nxt_id, top5_s, sampled_s = _sample_next_token(
+                        last_logits,
+                        all_token_ids,
+                        cfg.temperature,
+                        cfg.top_p,
+                        cfg.top_k,
+                        cfg.repetition_penalty,
+                    )
+                    past_kv_s = outputs.past_key_values
+                    del outputs
+                self.hooks.clear_step()
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                for item in top5_s:
+                    item["text"] = self._decode_token(item["id"])
+                sampled_s["text"] = self._decode_token(nxt_id)
+                if collected_s.logit_lens is not None:
+                    self._attach_logit_lens_tokens(collected_s.logit_lens)
+                return past_kv_s, collected_s, attn_s, offset_s, nxt_id, top5_s, sampled_s, snap_s, elapsed_ms
 
-        yield {"type": "session_end", "total_tokens": len(all_token_ids)}
+            ema_tps = 0.0
+            for step in range(1, cfg.max_new_tokens + 1):
+                if controls.stop_requested:
+                    break
+
+                while controls.paused and not controls.step_once and not controls.stop_requested:
+                    await asyncio.sleep(0.03)
+                if controls.stop_requested:
+                    break
+                if controls.step_once:
+                    controls.step_once = False
+
+                cur_id = next_id
+                cur_text = self._decode_token(cur_id)
+                all_token_ids.append(cur_id)
+
+                if cur_id in eos_ids and step > 1:
+                    break
+
+                t_wall = time.perf_counter()
+                (
+                    past_kv,
+                    collected,
+                    attn_u8,
+                    attn_offset,
+                    next_id,
+                    top5,
+                    sampled_info,
+                    steer_snap,
+                    dt_ms,
+                ) = await asyncio.to_thread(_decode_step, cur_id, past_kv)
+
+                inst_tps = 1000.0 / max(dt_ms, 0.1)
+                ema_tps = inst_tps if ema_tps == 0.0 else (0.75 * ema_tps + 0.25 * inst_tps)
+
+                frame_meta: dict[str, Any] = {
+                    "type": "frame",
+                    "step": step,
+                    "token_index": len(all_token_ids) - 1,
+                    "token_id": cur_id,
+                    "token_text": cur_text,
+                    "is_prompt": False,
+                    "seq_len": len(all_token_ids),
+                    "attn_offset": attn_offset,
+                    "step_ms": round(dt_ms, 2),
+                    "tok_per_sec": round(ema_tps, 1),
+                    "source": collected.source,
+                    "neuron_source": collected.source,
+                    "norm_mode": collected.norm_mode,
+                    "layer_stats": collected.layer_stats,
+                    "top_neurons": collected.top_neurons,
+                    "top_logits": top5,
+                    "sampled_token": sampled_info,
+                }
+                if collected.moe is not None:
+                    frame_meta["moe"] = collected.moe
+                if collected.logit_lens is not None:
+                    frame_meta["logit_lens"] = collected.logit_lens
+                if not steer_snap.is_empty:
+                    frame_meta["steering"] = steer_snap.summary()
+
+                yield ActivationFrame(
+                    meta=frame_meta,
+                    neurons_u8=collected.neurons_u8,
+                    attention_u8=attn_u8,
+                    router_u8=collected.router_u8,
+                )
+
+                if controls.max_tps > 0:
+                    target_dt = 1.0 / controls.max_tps
+                    remaining = target_dt - (time.perf_counter() - t_wall)
+                    if remaining > 0.002:
+                        await asyncio.sleep(remaining)
+
+                if next_id in eos_ids:
+                    break
+
+            yield {"type": "session_end", "total_tokens": len(all_token_ids)}
+        finally:
+            self.hooks.clear_steering()
 
 
 class _ByteTokenizer:
@@ -755,6 +800,38 @@ class DemoInferenceEngine:
         # Precompute smooth neuron cluster masks per layer for realistic circuit bands
         self._layer_phase = np.linspace(0.0, 2.0 * math.pi, n_layers, dtype=np.float32)
 
+        # Latent cortical permutations: maps coherent 2D cortical slab slots -> scrambled raw indices
+        # (reflecting transformer neuron permutation symmetry so Index looks scattered while
+        # Cortical sorting snaps co-firing semantic circuits into organic 2D/3D brain islands!)
+        perm_rng = np.random.default_rng(7777)
+        self._sim_perm_mlp = np.vstack(
+            [perm_rng.permutation(mlp_dim).astype(np.int32) for _ in range(n_layers)]
+        )
+        self._sim_perm_res_shared = perm_rng.permutation(hidden_dim).astype(np.int32)
+        self._sim_perm_res = np.broadcast_to(
+            self._sim_perm_res_shared[None, :], (n_layers, hidden_dim)
+        ).copy()
+
+    def get_topology(self, source: str = "mlp") -> dict[str, Any]:
+        """Return deterministic simulated weight-geometry cortical map."""
+        eff_src = "mlp" if source == "mlp" else "residual"
+        is_mlp = eff_src == "mlp"
+        perm = self._sim_perm_mlp if is_mlp else self._sim_perm_res
+        return {
+            "source": eff_src,
+            "mode": "weights",
+            "n_layers": self.n_layers,
+            "n_neurons": self.mlp_dim if is_mlp else self.hidden_dim,
+            "slab_cols": SLAB_COLS,
+            "shared_across_layers": not is_mlp,
+            "method": (
+                "Simulated MLP weight-space cortical map (Procrustes-aligned)"
+                if is_mlp
+                else "Simulated residual-stream cortical map (vertically aligned)"
+            ),
+            "perm": perm,
+        }
+
     def info(self) -> dict[str, Any]:
         return {
             "mode": "demo",
@@ -775,6 +852,8 @@ class DemoInferenceEngine:
             "moe_layers": [],
             "has_logit_lens": True,
             "has_final_norm": True,
+            "has_topology": True,
+            "has_steering": True,
         }
 
     def _pick_script(self, prompt: str) -> list[str]:
@@ -983,31 +1062,60 @@ class DemoInferenceEngine:
         }
 
     def _synth_neurons(
-        self, step: int, token_text: str, source: str, norm_mode: str
+        self,
+        step: int,
+        token_text: str,
+        source: str,
+        norm_mode: str,
+        steering: SteeringSnapshot | None = None,
     ) -> tuple[np.ndarray, list[dict[str, float]], list[dict[str, Any]]]:
         n_dim = self.mlp_dim if source == "mlp" else self.hidden_dim
         seed = (abs(hash(token_text)) + step * 7919) & 0xFFFFFFFF
         rng = np.random.default_rng(seed)
 
         # Base sparse Gaussian field (realistic LLM sparsity: most neurons quiet, ~3% firing strongly)
-        grid = rng.normal(0.0, 0.32, size=(self.n_layers, n_dim)).astype(np.float32)
+        grid = rng.normal(0.0, 0.28, size=(self.n_layers, n_dim)).astype(np.float32)
 
-        # Layer-propagating wave + semantic clusters (6–12 active functional bands)
+        # Layer-propagating wave + scattered semantic circuits that live in coherent 2D cortical
+        # neighborhoods (visible as glowing islands when Cortical Weights / Co-Act sorting is enabled)
         wave = np.sin(self._layer_phase + step * 0.45)[:, None]
-        n_clusters = 10
-        for c in range(n_clusters):
-            center_l = int((c * 3.7 + step * 1.9 + (seed % 7)) % self.n_layers)
-            center_n = int((seed * (c + 3) * 2654435761) % n_dim)
-            width_n = max(24, n_dim // 42)
-            lo_n = max(0, center_n - width_n)
-            hi_n = min(n_dim, center_n + width_n)
-            sign = 1.0 if (c + step) % 3 != 0 else -0.85
-            for dl in range(-2, 3):
+        perm = self._sim_perm_mlp if source == "mlp" else self._sim_perm_res
+        cols = SLAB_COLS
+        rows = max(1, (n_dim + cols - 1) // cols)
+        n_islands = 7
+        tok_hash = abs(hash(token_text.strip().lower()))
+        for c in range(n_islands):
+            # Smoothly drifting cortical island centers on the 128 x rows slab
+            angle = step * 0.24 + c * 1.17 + (tok_hash % 19) * 0.12
+            center_r = int(((math.sin(angle * 0.7) * 0.36 + 0.5) * rows)) % rows
+            center_c = int(((math.cos(angle * 0.9) * 0.38 + 0.5) * min(cols, n_dim))) % min(cols, n_dim)
+            rad_r = max(2, min(8, rows // 6))
+            rad_c = max(4, min(14, min(cols, n_dim) // 7))
+            center_l = int((c * 4.3 + step * 1.15 + (tok_hash % 5)) % self.n_layers)
+            sign = 1.0 if (c + (tok_hash & 1)) % 3 != 0 else -0.92
+
+            r_vals = np.arange(max(0, center_r - rad_r), min(rows, center_r + rad_r + 1))
+            c_vals = np.arange(max(0, center_c - rad_c), min(cols, center_c + rad_c + 1))
+            if r_vals.size == 0 or c_vals.size == 0:
+                continue
+            dr = (r_vals[:, None] - center_r) / max(1.0, float(rad_r))
+            dc = (c_vals[None, :] - center_c) / max(1.0, float(rad_c))
+            patch = np.exp(-1.75 * (dr * dr + dc * dc)).astype(np.float32)
+            slots = (r_vals[:, None] * cols + c_vals[None, :]).ravel()
+            vals = patch.ravel()
+            valid = slots < n_dim
+            slots = slots[valid]
+            vals = vals[valid]
+            if slots.size == 0:
+                continue
+
+            amp = float(rng.uniform(2.1, 3.8))
+            for dl in range(-3, 4):
                 li = center_l + dl
                 if 0 <= li < self.n_layers:
-                    falloff = math.exp(-0.55 * dl * dl)
-                    burst = rng.exponential(1.4, size=(hi_n - lo_n,)).astype(np.float32)
-                    grid[li, lo_n:hi_n] += sign * falloff * burst
+                    falloff = math.exp(-0.32 * dl * dl)
+                    raw_idx = perm[li, slots]
+                    grid[li, raw_idx] += sign * amp * falloff * vals
 
         # Sparse intense "feature spikes" (like monosemantic neurons firing sharply)
         n_spikes = max(40, n_dim // 80)
@@ -1018,9 +1126,13 @@ class DemoInferenceEngine:
 
         # Add persistent "massive activation" columns in RAW mode (stripped in DELTA mode!)
         if norm_mode == "raw":
-            cols = self._outlier_cols_mlp if source == "mlp" else self._outlier_cols_res
-            grid[4:, cols] += 4.2 + 0.5 * wave[4:]
+            out_cols = self._outlier_cols_mlp if source == "mlp" else self._outlier_cols_res
+            grid[4:, out_cols] += 4.2 + 0.5 * wave[4:]
             grid += 0.35 * wave
+
+        # Apply interactive steering brush interventions (with simulated causal downstream ripple)
+        if steering is not None and not steering.is_empty:
+            grid = apply_steering_numpy(grid, steering, source, propagate_ripple=True)
 
         # Map to uint8 centered at 128
         normed = np.tanh(grid / (2.6 if norm_mode == "delta" else 3.2))
@@ -1145,7 +1257,8 @@ class DemoInferenceEngine:
         eff_src = "mlp" if controls.source == "mlp" else "residual"
         norm_mode = "raw" if controls.norm_mode == "raw" else "delta"
         want_lens = controls.logit_lens
-        u8, stats, top_n = self._synth_neurons(0, tokens[-1], eff_src, norm_mode)
+        steer_snap = controls.steering.snapshot()
+        u8, stats, top_n = self._synth_neurons(0, tokens[-1], eff_src, norm_mode, steering=steer_snap)
         attn_u8 = self._synth_attention(tokens, 0)
         first_tok = script[0] if script else "."
         first_id = 1001 if script else 151645
@@ -1189,6 +1302,8 @@ class DemoInferenceEngine:
         }
         if prefill_lens is not None:
             prefill_meta["logit_lens"] = prefill_lens
+        if not steer_snap.is_empty:
+            prefill_meta["steering"] = steer_snap.summary()
         yield ActivationFrame(
             meta=prefill_meta,
             neurons_u8=u8,
@@ -1211,7 +1326,8 @@ class DemoInferenceEngine:
             eff_src = "mlp" if controls.source == "mlp" else "residual"
             norm_mode = "raw" if controls.norm_mode == "raw" else "delta"
             want_lens = controls.logit_lens
-            u8, stats, top_n = self._synth_neurons(step, tok, eff_src, norm_mode)
+            steer_snap = controls.steering.snapshot()
+            u8, stats, top_n = self._synth_neurons(step, tok, eff_src, norm_mode, steering=steer_snap)
             attn_u8 = self._synth_attention(tokens, step)
             next_preview = script[step] if step < len(script) else "<|im_end|>"
             next_id = (1000 + step + 1) if step < len(script) else 151645
@@ -1263,6 +1379,8 @@ class DemoInferenceEngine:
             }
             if step_lens is not None:
                 step_meta["logit_lens"] = step_lens
+            if not steer_snap.is_empty:
+                step_meta["steering"] = steer_snap.summary()
             yield ActivationFrame(
                 meta=step_meta,
                 neurons_u8=u8,
@@ -1444,6 +1562,8 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
             "moe_layers": self.moe_layers,
             "has_logit_lens": True,
             "has_final_norm": True,
+            "has_topology": True,
+            "has_steering": True,
         }
 
     def _pick_moe_script(self, prompt: str) -> list[tuple[str, str]]:
@@ -1579,7 +1699,8 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
         eff_src = "mlp" if controls.source == "mlp" else "residual"
         norm_mode = "raw" if controls.norm_mode == "raw" else "delta"
         want_lens = controls.logit_lens
-        u8, stats, top_n = self._synth_neurons(0, tokens[-1], eff_src, norm_mode)
+        steer_snap = controls.steering.snapshot()
+        u8, stats, top_n = self._synth_neurons(0, tokens[-1], eff_src, norm_mode, steering=steer_snap)
         attn_u8 = self._synth_attention(tokens, 0)
         router_u8, moe_meta, prev_mask = self._synth_moe_routing(0, tokens[-1], "syntax", prev_mask, counts)
         first_tok = script[0][0] if script else "."
@@ -1626,6 +1747,8 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
         }
         if prefill_lens is not None:
             prefill_meta["logit_lens"] = prefill_lens
+        if not steer_snap.is_empty:
+            prefill_meta["steering"] = steer_snap.summary()
 
         yield ActivationFrame(
             meta=prefill_meta,
@@ -1650,7 +1773,8 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
             eff_src = "mlp" if controls.source == "mlp" else "residual"
             norm_mode = "raw" if controls.norm_mode == "raw" else "delta"
             want_lens = controls.logit_lens
-            u8, stats, top_n = self._synth_neurons(step, tok, eff_src, norm_mode)
+            steer_snap = controls.steering.snapshot()
+            u8, stats, top_n = self._synth_neurons(step, tok, eff_src, norm_mode, steering=steer_snap)
             attn_u8 = self._synth_attention(tokens, step)
             router_u8, moe_meta, prev_mask = self._synth_moe_routing(step, tok, regime, prev_mask, counts)
             next_preview = script[step][0] if step < len(script) else "<|im_end|>"
@@ -1705,6 +1829,8 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
             }
             if step_lens is not None:
                 step_meta["logit_lens"] = step_lens
+            if not steer_snap.is_empty:
+                step_meta["steering"] = steer_snap.summary()
 
             yield ActivationFrame(
                 meta=step_meta,

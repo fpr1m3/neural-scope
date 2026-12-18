@@ -24,6 +24,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from neural_scope.steering import EMPTY_STEERING, SteeringSnapshot
+
 logger = logging.getLogger(__name__)
 
 ActivationSource = Literal["mlp", "residual", "experts", "logit_lens"]
@@ -402,6 +404,9 @@ class TransformerHookBank:
         self._expert_counts: torch.Tensor | None = None
         self._moe_steps: int = 0
 
+        # Active live steering snapshot (immutable, swapped atomically between steps)
+        self._steering: SteeringSnapshot = EMPTY_STEERING
+
         self.final_norm: nn.Module | None = find_final_norm(model)
         self.lm_head: nn.Module | None = find_lm_head(model)
         self.has_final_norm: bool = self.final_norm is not None
@@ -416,6 +421,76 @@ class TransformerHookBank:
         self.hidden_dim = self._infer_hidden_dim()
         self.mlp_dim = self._infer_mlp_dim()
         self._register_hooks()
+
+    def set_steering(self, snapshot: SteeringSnapshot | None) -> None:
+        """Install an immutable compiled steering snapshot for subsequent forward passes."""
+        self._steering = snapshot if snapshot is not None else EMPTY_STEERING
+
+    def clear_steering(self) -> None:
+        """Remove all active steering interventions from hooks."""
+        self._steering = EMPTY_STEERING
+
+    def _apply_steering_tensor(
+        self,
+        tensor: torch.Tensor,
+        target: str,
+        layer_idx: int,
+    ) -> tuple[torch.Tensor, bool]:
+        """Apply active excite/suppress/ablate steering to a layer activation tensor."""
+        snap = self._steering
+        if snap.is_empty:
+            return tensor, False
+        spec = snap.by_target.get(target, {}).get(layer_idx)
+        if spec is None:
+            return tensor, False
+
+        n_dim = int(tensor.shape[-1])
+        out = tensor.clone()
+
+        if spec.add_idx.size > 0:
+            valid = spec.add_idx < n_dim
+            add_idx_np = spec.add_idx[valid]
+            add_sig_np = spec.add_sigma[valid]
+            if add_idx_np.size > 0:
+                idx_t = torch.as_tensor(add_idx_np, dtype=torch.long, device=out.device)
+                sig_t = torch.as_tensor(add_sig_np, dtype=torch.float32, device=out.device)
+                ema_var = self._ema_var.get(target)
+                if (
+                    ema_var is not None
+                    and layer_idx < ema_var.shape[0]
+                    and ema_var.shape[1] == n_dim
+                ):
+                    ref_scale = torch.sqrt(ema_var[layer_idx, idx_t].clamp_min(1e-4)).to(
+                        device=out.device, dtype=torch.float32
+                    )
+                    delta = (sig_t * ref_scale).to(dtype=out.dtype)
+                else:
+                    last_slice = out.reshape(-1, n_dim)[-1].float()
+                    layer_std = float(last_slice.std().item()) if last_slice.numel() > 1 else 1.0
+                    if not math.isfinite(layer_std) or layer_std < 0.05:
+                        layer_std = 0.25
+                    delta = (sig_t * layer_std).to(dtype=out.dtype)
+
+                if out.ndim == 3:
+                    out[:, :, idx_t] = out[:, :, idx_t] + delta
+                elif out.ndim == 2:
+                    out[:, idx_t] = out[:, idx_t] + delta
+                else:
+                    out[idx_t] = out[idx_t] + delta
+
+        if spec.ablate_idx.size > 0:
+            valid_ab = spec.ablate_idx < n_dim
+            ab_idx_np = spec.ablate_idx[valid_ab]
+            if ab_idx_np.size > 0:
+                ab_t = torch.as_tensor(ab_idx_np, dtype=torch.long, device=out.device)
+                if out.ndim == 3:
+                    out[:, :, ab_t] = 0
+                elif out.ndim == 2:
+                    out[:, ab_t] = 0
+                else:
+                    out[ab_t] = 0
+
+        return out, True
 
     def _infer_mlp_dim(self) -> int:
         if self.is_moe:
@@ -446,10 +521,19 @@ class TransformerHookBank:
     def _register_hooks(self) -> None:
         for idx, layer in enumerate(self.layers):
             def _make_layer_post_hook(layer_idx: int):
-                def _hook(_module: nn.Module, _inputs: tuple[Any, ...], output: Any) -> None:
-                    hidden = output[0] if isinstance(output, (tuple, list)) else output
+                def _hook(_module: nn.Module, _inputs: tuple[Any, ...], output: Any) -> Any:
+                    is_seq = isinstance(output, (tuple, list))
+                    hidden = output[0] if is_seq else output
                     if isinstance(hidden, torch.Tensor) and hidden.ndim >= 2:
-                        self._res_buf[layer_idx] = hidden[0, -1, :].detach()
+                        steered, changed = self._apply_steering_tensor(hidden, "residual", layer_idx)
+                        self._res_buf[layer_idx] = steered[0, -1, :].detach()
+                        if changed:
+                            if isinstance(output, tuple):
+                                return (steered, *output[1:])
+                            if isinstance(output, list):
+                                return [steered, *output[1:]]
+                            return steered
+                    return None
 
                 return _hook
 
@@ -460,12 +544,16 @@ class TransformerHookBank:
                 down_proj = find_mlp_down_proj(layer)
 
                 def _make_mlp_pre_hook(layer_idx: int):
-                    def _hook(_module: nn.Module, inputs: tuple[Any, ...]) -> None:
+                    def _hook(_module: nn.Module, inputs: tuple[Any, ...]) -> Any:
                         if not inputs:
-                            return
+                            return None
                         x = inputs[0]
                         if isinstance(x, torch.Tensor) and x.ndim >= 2:
-                            self._mlp_buf[layer_idx] = x[0, -1, :].detach()
+                            steered, changed = self._apply_steering_tensor(x, "mlp", layer_idx)
+                            self._mlp_buf[layer_idx] = steered[0, -1, :].detach()
+                            if changed:
+                                return (steered, *inputs[1:])
+                        return None
 
                     return _hook
 
@@ -475,10 +563,19 @@ class TransformerHookBank:
                 ffn_block = find_ffn_block(layer)
 
                 def _make_ffn_post_hook(layer_idx: int):
-                    def _hook(_module: nn.Module, _inputs: tuple[Any, ...], output: Any) -> None:
-                        hidden = output[0] if isinstance(output, (tuple, list)) else output
+                    def _hook(_module: nn.Module, _inputs: tuple[Any, ...], output: Any) -> Any:
+                        is_seq = isinstance(output, (tuple, list))
+                        hidden = output[0] if is_seq else output
                         if isinstance(hidden, torch.Tensor) and hidden.ndim >= 2:
-                            self._mlp_buf[layer_idx] = _last_token_slice(hidden, self.hidden_dim)
+                            steered, changed = self._apply_steering_tensor(hidden, "mlp", layer_idx)
+                            self._mlp_buf[layer_idx] = _last_token_slice(steered, self.hidden_dim)
+                            if changed:
+                                if isinstance(output, tuple):
+                                    return (steered, *output[1:])
+                                if isinstance(output, list):
+                                    return [steered, *output[1:]]
+                                return steered
+                        return None
 
                     return _hook
 
@@ -958,16 +1055,40 @@ class TransformerHookBank:
         raw = self._stack_to_device([t for t in buf if t is not None]).float()  # [L, D]
         n_layers, n_dim = raw.shape
 
-        # Update running EMA baseline on GPU
+        # Update running EMA baseline on GPU (freezing baselines on actively steered neurons)
+        steered_layers = (
+            self._steering.by_target.get(effective_source)
+            if not self._steering.is_empty
+            else None
+        )
         step = self._ema_steps.get(effective_source, 0)
         if effective_source not in self._ema_mean or self._ema_mean[effective_source].shape != raw.shape:
-            self._ema_mean[effective_source] = raw.clone()
-            layer_var = raw.var(dim=-1, keepdim=True).clamp_min(1e-4).expand_as(raw)
-            self._ema_var[effective_source] = layer_var.clone()
+            init_mean = raw.clone()
+            layer_mean = raw.mean(dim=-1, keepdim=True)
+            layer_var_1d = raw.var(dim=-1, keepdim=True).clamp_min(1e-4)
+            layer_var = layer_var_1d.expand_as(raw).clone()
+            if steered_layers:
+                for l_idx, spec in steered_layers.items():
+                    if 0 <= l_idx < n_layers and spec.all_idx.size > 0:
+                        valid = spec.all_idx[spec.all_idx < n_dim]
+                        if valid.size > 0:
+                            idx_t = torch.as_tensor(valid, dtype=torch.long, device=raw.device)
+                            mask = torch.ones(n_dim, dtype=torch.bool, device=raw.device)
+                            mask[idx_t] = False
+                            if int(mask.sum().item()) >= 2:
+                                unsteered = raw[l_idx, mask]
+                                u_mean = unsteered.mean()
+                                u_var = unsteered.var().clamp_min(1e-4)
+                                layer_mean[l_idx, 0] = u_mean
+                                layer_var_1d[l_idx, 0] = u_var
+                                layer_var[l_idx, :] = u_var
+                                init_mean[l_idx, idx_t] = u_mean
+                            else:
+                                init_mean[l_idx, idx_t] = layer_mean[l_idx, 0]
+            self._ema_mean[effective_source] = init_mean
+            self._ema_var[effective_source] = layer_var
             self._ema_steps[effective_source] = 1
-            z_scores = (raw - raw.mean(dim=-1, keepdim=True)) / (
-                raw.std(dim=-1, keepdim=True).clamp_min(1e-4)
-            )
+            z_scores = (raw - layer_mean) / torch.sqrt(layer_var_1d)
         else:
             mean = self._ema_mean[effective_source]
             var = self._ema_var[effective_source]
@@ -976,8 +1097,18 @@ class TransformerHookBank:
             z_scores = diff / std
 
             decay = self.ema_decay if step > 4 else 0.75
-            self._ema_mean[effective_source] = decay * mean + (1.0 - decay) * raw
-            self._ema_var[effective_source] = decay * var + (1.0 - decay) * (diff * diff)
+            new_mean = decay * mean + (1.0 - decay) * raw
+            new_var = decay * var + (1.0 - decay) * (diff * diff)
+            if steered_layers:
+                for l_idx, spec in steered_layers.items():
+                    if 0 <= l_idx < n_layers and spec.all_idx.size > 0:
+                        valid = spec.all_idx[spec.all_idx < n_dim]
+                        if valid.size > 0:
+                            idx_t = torch.as_tensor(valid, dtype=torch.long, device=raw.device)
+                            new_mean[l_idx, idx_t] = mean[l_idx, idx_t]
+                            new_var[l_idx, idx_t] = var[l_idx, idx_t]
+            self._ema_mean[effective_source] = new_mean
+            self._ema_var[effective_source] = new_var
             self._ema_steps[effective_source] = step + 1
 
         if norm_mode == "delta":

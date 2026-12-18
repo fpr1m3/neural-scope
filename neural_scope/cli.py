@@ -7,6 +7,7 @@ import sys
 
 import uvicorn
 
+from neural_scope.art_engine import ART_SCENES, ArtStudioEngine
 from neural_scope.engine import (
     DemoInferenceEngine,
     DemoMoEInferenceEngine,
@@ -55,6 +56,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run simulated Qwen3-30B-A3B MoE (48L x 128E Top-8 x 32H) stream with zero model download",
     )
     p.add_argument(
+        "--art",
+        action="store_true",
+        help="Launch the 3D Volumetric Hologram & 3D MoE Particle Constellation Art Studio (zero model download)",
+    )
+    p.add_argument(
+        "--art-scene",
+        default="torus_knot",
+        choices=sorted(ART_SCENES.keys()),
+        help="Default 3D scene for --art mode (default: torus_knot)",
+    )
+    p.add_argument(
         "--tiny-test",
         action="store_true",
         help="Run a tiny in-memory PyTorch Qwen3ForCausalLM for fast local verification",
@@ -72,7 +84,13 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
-    if args.demo_moe:
+    if args.art:
+        print(
+            f"[neural-scope] Starting ART STUDIO mode "
+            f"(32L x 128x64 3D Volumetric Hologram + 128E MoE Constellations, scene={args.art_scene})"
+        )
+        engine = ArtStudioEngine(default_scene=args.art_scene)
+    elif args.demo_moe:
         print(
             "[neural-scope] Starting in DEMO MoE mode "
             "(simulated Qwen3-30B-A3B: 48L x 128E Top-8 x 32H)"

@@ -50,7 +50,32 @@ Press **`3`** or click **3D Stack** to fold each layer's 1D neuron vector into a
 | **1** | **3D Stack Mode (`3`)** | Renders all layers simultaneously using WebGL2 instanced drawing (`drawArraysInstanced`) with alpha blending proportional to neuron activation magnitude. |
 | **2** | **2D-Folded Neuron Slabs** | Converts wide 1D neuron strips into readable spatial heatmaps per layer so you can spot vertical columns of correlated activity propagating through depth. |
 | **3** | **Popped-Out Selected Layer** | Soloing any layer slides its slab forward along the Z-axis with a crisp cyan glass border while reducing non-selected slab opacity (`45%`) so you can look straight through the stack. |
-| **4** | **3D Camera Gestures** | **Drag** to orbit (`yaw` + `pitch`), **Scroll** to adjust tilt (`pitch`), and **Double-click** (or press `R`) to restore the default camera angle. |
+| **4** | **3D Camera Gestures** | **Drag** to orbit (`yaw` + `pitch`), **Scroll** to adjust tilt (`pitch`), press **`O`** (or click **Orbit**) to toggle smooth 3D auto-orbit, and **Double-click** (or press `R`) to restore the default camera angle. |
+
+---
+
+## Cortical / Topographic Neuron Sorting (`Index` · `Weights` · `Co-Act`)
+
+Transformer MLP neurons and residual channels are permutation-symmetric, so canonical index order scatters co-firing features across the grid. Use the **`Index` / `Weights` / `Co-Act`** toggle in the toolbar to spatially organize neurons without modifying a single activation value:
+
+- **`Index`** *(default)*: Canonical index order `0..N-1`.
+- **`Weights`**: Deterministic **Weight-Geometry Cortical Map** computed from the model's `down_proj` + `up_proj` columns (for dense MLPs, orthogonally Procrustes-aligned across depth so vertical columns stay aligned across layers) or vocabulary embedding geometry (shared vertically across all layers for `Residual` and `MoE MLP`). Folds cleanly onto `128 × rows` 3D glass slabs where rows sweep PC1 and columns sweep PC2.
+- **`Co-Act`**: **Live Co-Activation Cortical Map** clustered directly from the tokens streamed in the current session (click **`Co-Act`** again anytime after more tokens stream to refresh).
+
+Hover telemetry, `TOP FIRING NEURONS` click-to-locate beacons, and the Steering Brush always translate back to authentic canonical neuron indices (`L## · Neuron #orig [Map #slot]`).
+
+---
+
+## Interactive Steering Brush (`B`)
+
+Click **`Brush`** (or press **`B`**) in Neuron Matrix mode to open the docked **Steer Brush** bar and paint live causal interventions directly onto MLP or Residual neurons:
+
+- **`+ Excite`** *(amber)*: Additive positive boost (`+strength × σ`) scaled by each neuron's natural EMA standard deviation.
+- **`− Suppress`** *(cyan)*: Additive negative suppression (`−strength × σ`).
+- **`0 Ablate`** *(magenta)*: Exact zero-clamping knock-out (`activation = 0.0`).
+- **`Erase`**: Removes steering entries under the brush cursor.
+- **2D & 3D Painting:** Drag across the **2D Matrix** (hold `Shift` to pan) or solo a layer on the Layer Rail in **3D Stack** and paint directly onto that layer's translucent 2D cortical slab via exact analytic ray-plane projection.
+- **Honest Baselines & Active Indicator:** On real PyTorch models, hooks freeze EMA baseline updates on steered neurons so `Delta Z` displays interventions cleanly without self-inflation, and a persistent **`Steered: NN`** pill remains visible in the panel header until you click **Clear All**.
 
 ---
 
@@ -59,11 +84,11 @@ Press **`3`** or click **3D Stack** to fold each layer's 1D neuron vector into a
 | Mode | Action | Result |
 |---|---|---|
 | **2D Matrix** | **Scroll Wheel** | Cursor-anchored horizontal zoom from `1.0×` up to `64.0×` (individual neuron resolution) |
-| **2D Matrix** | **Click + Drag** | Pan horizontally across neurons when zoomed in (`zoom > 1.0×`) |
-| **2D Matrix** | **Hover** | Live `(layer, neuron, signed value, zoom)` telemetry in bottom-left HUD |
+| **2D Matrix** | **Click + Drag** | Pan horizontally across neurons when zoomed in (`zoom > 1.0×`), or paint steering strokes when **Brush (`B`)** is enabled (hold `Shift` to pan) |
+| **2D Matrix** | **Hover** | Live `(layer, canonical neuron, optional cortical map slot, signed value, zoom)` telemetry in bottom-left HUD |
 | **2D Matrix** | **Click Layer Row** | Solo / unsolo that layer (synced with Layer Rail, Attention Arcs, and Logit Lens) |
 | **2D Matrix** | **Double-Click** | Reset zoom, pan, and yellow neuron beacon |
-| **3D Stack** | **Click + Drag** | Orbit 3D stack (`yaw` and `pitch`) |
+| **3D Stack** | **Click + Drag** | Orbit 3D stack (`yaw` and `pitch`), or paint directly onto the soloed layer slab when **Brush (`B`)** is active (hold `Shift` to orbit) |
 | **3D Stack** | **Scroll Wheel** | Tilt camera pitch (`-1.1` to `+1.1` rad) |
 | **3D Stack** | **Double-Click** | Reset 3D camera orbit |
 

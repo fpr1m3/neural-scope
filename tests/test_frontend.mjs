@@ -150,7 +150,7 @@ function createMockWebGL2Context() {
   let nextId = 1;
   const textures = new Map();
   let activeUnit = 0;
-  const boundUnits = [null, null];
+  const boundUnits = [null, null, null];
   const shaders = [];
   const uniformsByProgram = new Map();
   let currentProgram = null;
@@ -166,6 +166,7 @@ function createMockWebGL2Context() {
     TEXTURE_2D: 0x0de1,
     TEXTURE0: 0x84c0,
     TEXTURE1: 0x84c1,
+    TEXTURE2: 0x84c2,
     UNPACK_ALIGNMENT: 0x0cf5,
     TEXTURE_MIN_FILTER: 0x2801,
     TEXTURE_MAG_FILTER: 0x2800,
@@ -233,7 +234,7 @@ function createMockWebGL2Context() {
       return tex;
     },
     activeTexture(unit) {
-      activeUnit = unit === gl.TEXTURE1 ? 1 : 0;
+      activeUnit = unit === gl.TEXTURE2 ? 2 : unit === gl.TEXTURE1 ? 1 : 0;
     },
     bindTexture(_target, tex) {
       boundUnits[activeUnit] = tex;
@@ -283,6 +284,7 @@ function createMockWebGL2Context() {
         uniforms: { ...currentProgram.uniforms },
         texCur: boundUnits[0]?.data ? new Uint8Array(boundUnits[0].data) : null,
         texPrev: boundUnits[1]?.data ? new Uint8Array(boundUnits[1].data) : null,
+        texSteer: boundUnits[2]?.data ? new Uint8Array(boundUnits[2].data) : null,
       });
     },
     drawArraysInstanced(mode, first, count, inst) {
@@ -295,6 +297,7 @@ function createMockWebGL2Context() {
         uniforms: { ...currentProgram.uniforms },
         texCur: boundUnits[0]?.data ? new Uint8Array(boundUnits[0].data) : null,
         texPrev: boundUnits[1]?.data ? new Uint8Array(boundUnits[1].data) : null,
+        texSteer: boundUnits[2]?.data ? new Uint8Array(boundUnits[2].data) : null,
       });
     },
   };
@@ -1052,6 +1055,7 @@ test("app.js wires hybrid rail/inspector, pending source/norm cues, logit badges
     ["button", "btn-live"],
     ["h2", "primary-panel-title"],
     ["span", "neuron-dims-label"],
+    ["button", "steer-active-pill"],
     ["div", "neuron-hud"],
     ["span", "legend-bar"],
     ["span", "legend-lo"],
@@ -1063,9 +1067,11 @@ test("app.js wires hybrid rail/inspector, pending source/norm cues, logit badges
     ["canvas", "moe-canvas"],
     ["canvas", "lens-canvas"],
     ["div", "view-mode-group"],
+    ["button", "btn-auto-orbit"],
     ["div", "moe-display-group"],
     ["div", "lens-display-group"],
     ["select", "lens-metric-select", { value: "prob" }],
+    ["div", "topology-group"],
     ["div", "norm-group"],
     ["select", "colormap-select", { value: "cyber" }],
     ["label", "gain-slider-wrap"],
@@ -1074,7 +1080,16 @@ test("app.js wires hybrid rail/inspector, pending source/norm cues, logit badges
     ["input", "gain-slider", { value: "1.35" }],
     ["input", "threshold-slider", { value: "0.06" }],
     ["input", "trail-slider", { value: "0.55" }],
+    ["button", "btn-brush-toggle"],
     ["button", "btn-reset-view"],
+    ["div", "brush-toolbar"],
+    ["input", "brush-radius-slider", { value: "4" }],
+    ["span", "brush-radius-val"],
+    ["label", "brush-strength-wrap"],
+    ["input", "brush-strength-slider", { value: "3.0" }],
+    ["span", "brush-strength-val"],
+    ["span", "brush-status"],
+    ["button", "btn-clear-steer"],
     ["span", "attn-scope-label"],
     ["select", "attn-layer-select", { value: "-1" }],
     ["select", "attn-head-select", { value: "mean" }],
@@ -1126,8 +1141,15 @@ test("app.js wires hybrid rail/inspector, pending source/norm cues, logit badges
   mkSeg("moeDisplay", "heatmap");
   const btnLensCascade = mkSeg("lensDisplay", "cascade");
   const btnLensGrid = mkSeg("lensDisplay", "grid");
+  mkSeg("topology", "index");
+  const btnTopoWeights = mkSeg("topology", "weights");
+  const btnTopoCoact = mkSeg("topology", "coact");
   const btnNormDelta = mkSeg("norm", "delta");
   const btnNormRaw = mkSeg("norm", "raw");
+  mkSeg("brushMode", "excite");
+  mkSeg("brushMode", "suppress");
+  mkSeg("brushMode", "ablate");
+  mkSeg("brushMode", "erase");
   mkSeg("moeTab", "hot");
   const btnTabLayer = mkSeg("moeTab", "layer");
   const btnTabNeurons = mkSeg("moeTab", "neurons");
@@ -1383,4 +1405,169 @@ test("app.js wires hybrid rail/inspector, pending source/norm cues, logit badges
     `Expected top-neuron click to switch source to frame's captured "mlp", got ${JSON.stringify(sentMessages)}`
   );
   assert.equal(track.style.height, "100%");
+
+  // Cortical Topology: clicking Weights sends WS topology request, applying returned perm updates header
+  sentMessages.length = 0;
+  btnTopoWeights.dispatchEvent({ type: "click" });
+  assert.ok(
+    sentMessages.some((m) => m.type === "topology" && m.mode === "weights"),
+    `Expected WS topology request, got ${JSON.stringify(sentMessages)}`
+  );
+  const fakePerm = new Int32Array([3, 2, 1, 0]);
+  const b64Perm = Buffer.from(fakePerm.buffer).toString("base64");
+  activeWs.onmessage({
+    data: JSON.stringify({
+      type: "topology",
+      mode: "weights",
+      source: "mlp",
+      n_layers: 4,
+      n_neurons: 4,
+      shared_across_layers: true,
+      perm_i32_b64: b64Perm,
+    }),
+  });
+  assert.ok(doc.getElementById("neuron-dims-label").textContent.includes("CORTICAL (WEIGHTS)"));
+
+  // Steering Brush: toggle Brush ON, drag canvas to paint, verify WS steer paint + pill + Clear All
+  const btnBrush = doc.getElementById("btn-brush-toggle");
+  btnBrush.dispatchEvent({ type: "click" });
+  assert.equal(doc.getElementById("brush-toolbar").classList.contains("hidden"), false);
+  const neuronCanvas = doc.getElementById("neuron-canvas");
+  sentMessages.length = 0;
+  neuronCanvas.dispatchEvent({ type: "mousedown", clientX: 50, clientY: 50, button: 0 });
+  assert.ok(
+    sentMessages.some((m) => m.type === "steer" && m.op === "paint" && m.entries.length > 0),
+    `Expected WS steer paint message, got ${JSON.stringify(sentMessages)}`
+  );
+  // With reversed cortical perm [3,2,1,0], painting slot 0 must steer canonical neuron 3!
+  const paintMsg = sentMessages.find((m) => m.type === "steer" && m.op === "paint");
+  assert.ok(
+    paintMsg.entries.some((e) => e.neuron === 3),
+    `Expected cortical brush paint at slot 0 to steer canonical neuron 3, got ${JSON.stringify(paintMsg.entries)}`
+  );
+  assert.equal(doc.getElementById("steer-active-pill").classList.contains("hidden"), false);
+
+  sentMessages.length = 0;
+  doc.getElementById("btn-clear-steer").dispatchEvent({ type: "click" });
+  assert.ok(sentMessages.some((m) => m.type === "steer" && m.op === "clear"));
+  assert.equal(doc.getElementById("steer-active-pill").classList.contains("hidden"), true);
+
+  // Art Studio mode auto-configures 3D Hologram + Auto-Orbit + 6 scene presets
+  activeWs.onmessage({
+    data: JSON.stringify({
+      type: "model_info",
+      model: {
+        mode: "art",
+        model_id: "Neural Scope Art Studio",
+        n_layers: 32,
+        mlp_dim: 8192,
+        hidden_dim: 2048,
+        n_heads: 16,
+        is_moe: true,
+        n_experts: 128,
+        moe_top_k: 8,
+        moe_layers: Array.from({ length: 32 }, (_, i) => i),
+        has_logit_lens: true,
+        has_topology: true,
+        has_steering: true,
+        device: "procedural-3d-sdf",
+      },
+    }),
+  });
+  assert.equal(doc.getElementById("preset-group").children.length, 6);
+  assert.equal(doc.getElementById("btn-auto-orbit").classList.contains("active"), true);
+  assert.ok(doc.getElementById("primary-panel-title").textContent.includes("3D VOLUMETRIC HOLOGRAM"));
+});
+
+// =========================================================================
+// Test 6: NeuronWebGLRenderer Cortical Permutation + 2D/3D Slab Raycast Brush
+// =========================================================================
+test("NeuronWebGLRenderer remaps cortical topology, preserves canonical IDs, and raycasts 3D slabs accurately", () => {
+  installGlobalEnv();
+  const canvas = new MockElement("canvas");
+  const gl = createMockWebGL2Context();
+  canvas._gl2 = gl;
+  canvas._rect = { left: 0, top: 0, width: 600, height: 400 };
+  canvas.width = 600;
+  canvas.height = 400;
+
+  let lastHover = null;
+  const paintedBatches = [];
+  const renderer = new NeuronWebGLRenderer(canvas, {
+    onHover: (info) => {
+      lastHover = info;
+    },
+    onBrushStroke: (entries) => {
+      paintedBatches.push(entries);
+    },
+  });
+
+  // 2 layers x 4 neurons: canonical values [10, 20, 30, 250] on L0, [40, 50, 60, 240] on L1
+  const data = new Uint8Array([10, 20, 30, 250, 40, 50, 60, 240]);
+  renderer.updateFrame(data, 2, 4);
+
+  // Apply reversed cortical permutation [3, 2, 1, 0] (shared across layers)
+  renderer.setPermutation(new Int32Array([3, 2, 1, 0]), { shared: true, nLayers: 2, nNeurons: 4 });
+  const lastDraw = gl._draws.at(-1);
+  // Uploaded texture must be remapped to [250, 30, 20, 10, 240, 60, 50, 40] and trail cleared!
+  assert.deepEqual(Array.from(lastDraw.texCur), [250, 30, 20, 10, 240, 60, 50, 40]);
+  assert.equal(lastDraw.uniforms.u_trail, 0.0);
+
+  // Hovering at display slot 0 (left edge, layer 0) must report canonical Neuron #3 with value (250-128)/127!
+  canvas.dispatchEvent({ type: "mousemove", clientX: 20, clientY: 50 });
+  assert.equal(lastHover.layer, 0);
+  assert.equal(lastHover.displaySlot, 0);
+  assert.equal(lastHover.neuron, 3);
+  assert.equal(lastHover.mapped, true);
+  assert.ok(Math.abs(lastHover.signed - (250 - 128) / 127) < 1e-6);
+
+  // focusNeuron(0, 3) must place highlight beacon at displaySlot 0 (canonicalToDisplay(0, 3) === 0)
+  renderer.focusNeuron(0, 3);
+  assert.equal(gl._draws.at(-1).uniforms.u_highlightNeuron, 0);
+
+  // 3D Analytic Slab Raycast: project center of layer 1 slab (u=0.5, v=0.5) using exact VS_3D math
+  // and verify raycast3DSlab inverts back to u=0.5, v=0.5!
+  renderer.mode = "3d";
+  renderer.nLayers = 4;
+  renderer.nNeurons = 512; // 128 x 4 slab
+  renderer.selectedLayer = 1;
+  renderer.yaw = -0.52;
+  renderer.pitch = 0.46;
+
+  // Forward VS_3D projection of (u=0.5, v=0.5) on layer 1 (q = (0, 0), pop = 0.14)
+  const tL = (1 / 3) * 2.0 - 1.0;
+  const px = 0.0;
+  const py = -tL * 0.88;
+  const pz = 0.14;
+  const cy = Math.cos(renderer.yaw), sy = Math.sin(renderer.yaw);
+  const r1x = px * cy + pz * sy;
+  const r1y = py;
+  const r1z = -px * sy + pz * cy;
+  const cp = Math.cos(renderer.pitch), sp = Math.sin(renderer.pitch);
+  const r2x = r1x;
+  const r2y = r1y * cp - r1z * sp;
+  const r2z = r1y * sp + r1z * cp;
+  const zCam = r2z + 3.15;
+  const aspect = 600 / 400;
+  const ndcX = (r2x * 1.65) / (zCam * aspect);
+  const ndcY = (r2y * 1.65) / zCam;
+  const clientX = ((ndcX + 1.0) * 0.5) * 600;
+  const clientY = ((1.0 - ndcY) * 0.5) * 400;
+
+  const hit = renderer.raycast3DSlab(clientX, clientY, 1);
+  assert.ok(hit, "Expected 3D raycast to hit center of soloed layer 1 slab");
+  assert.ok(Math.abs(hit.u - 0.5) < 1e-4, `Expected u≈0.5, got ${hit.u}`);
+  assert.ok(Math.abs(hit.v - 0.5) < 1e-4, `Expected v≈0.5, got ${hit.v}`);
+
+  // Painting in 3D mode at that exact slab center emits brush entries on layer 1!
+  renderer.brushEnabled = true;
+  renderer.brushMode = "ablate";
+  renderer.brushRadius = 2;
+  renderer.setPermutation(null);
+  paintedBatches.length = 0;
+  canvas.dispatchEvent({ type: "mousedown", clientX, clientY, button: 0 });
+  assert.equal(paintedBatches.length, 1);
+  assert.ok(paintedBatches[0].length >= 1);
+  assert.equal(paintedBatches[0][0].layer, 1);
+  assert.equal(paintedBatches[0][0].mode, "ablate");
 });
