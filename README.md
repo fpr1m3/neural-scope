@@ -122,6 +122,20 @@ uv run neural-scope --model Qwen/Qwen3-4B-Instruct-2507
   uv run neural-scope --tiny-test
   ```
 
+### 6. Run with Google Colab as a Remote GPU Backend (with Split Dev Proxy & Live Model Switching)
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/fpr1m3/neural-scope/blob/main/notebooks/colab_backend.ipynb)
+
+Use **[`notebooks/colab_backend.ipynb`](notebooks/colab_backend.ipynb)** to run the PyTorch GPU inference backend on Google Colab (**Free T4 16 GB**, **Pro L4 24 GB**, or **A100 40/80 GB**) while serving live local UI edits through `--proxy`:
+
+1. Open [`notebooks/colab_backend.ipynb`](notebooks/colab_backend.ipynb) in Colab (GPU runtime), pick a starter model, and run Cells 1–3. It starts `neural-scope` and prints a private end-to-end encrypted `tailcat` address (or optional Cloudflare Quick Tunnel URL).
+2. Forward the Colab backend and launch the local split dev proxy:
+   ```bash
+   tailcat forward <tc-addr> 8766:8765
+   uv run neural-scope --proxy http://127.0.0.1:8766 --port 8765
+   ```
+3. Open `http://localhost:8765`. Frontend edits in `neural_scope/static/` reload immediately while the LLM stays warm in Colab GPU VRAM, and you can hot-swap across Dense, MoE, 4-bit, and Demo/Art models directly from the **Models ▾** switcher (`M`) or `POST /api/models/load` without restarting the Colab runtime.
+
 ---
 
 ## CLI Reference
@@ -138,6 +152,9 @@ uv run neural-scope --model Qwen/Qwen3-4B-Instruct-2507
 | `--demo` | `false` | Simulated dense `Qwen3-4B` (`36L × 9,728N`) stream with zero model download |
 | `--tiny-moe-test` | `false` | In-memory real `Qwen3MoeForCausalLM` (`6L × 16E` Top-4) for fast verification |
 | `--tiny-test` | `false` | In-memory real dense `Qwen3ForCausalLM` (`6L × 384N`) for fast verification |
+| `--proxy` | `None` | Split dev proxy: serve local `neural_scope/static/` UI while forwarding `/api/*` and `/ws` to a remote GPU backend URL |
+| `--token` | `$NEURAL_SCOPE_TOKEN` | Optional shared API token protecting `/api/*` + `/ws` on the backend or authenticating `--proxy` |
+| `--no-model-switch` | `false` | Disable runtime model hot-swapping (`/api/models/load` and WebSocket `load_model`) |
 | `--host` | `127.0.0.1` | Bind address (use `0.0.0.0` for LAN access) |
 | `--port` | `8765` | HTTP + WebSocket port |
 
@@ -154,6 +171,7 @@ uv run neural-scope --model Qwen/Qwen3-4B-Instruct-2507
 | `O` | Toggle smooth **3D Auto-Orbit** rotation (while in 3D Stack mode) |
 | `B` | Toggle **Interactive Steering Brush** (`+ Excite` / `− Suppress` / `0 Ablate` / `Erase`) |
 | `L` | Toggle Live Logit Lens (Layer Cascade / Token × Layer Matrix) |
+| `M` | Open / close **Model Switcher & Backend** modal |
 | `R` | Reset zoom, pan, layer selection, and pinned expert |
 
 ---

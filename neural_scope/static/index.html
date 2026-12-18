@@ -15,7 +15,8 @@
         <div class="brand-mark" aria-hidden="true"></div>
         <div class="brand-text">
           <span class="brand-name">NEURAL SCOPE</span>
-          <span class="brand-sub" id="model-badge">Connecting...</span>
+          <span class="brand-sub" id="model-badge" title="Active model — click Models to switch">Connecting...</span>
+          <button type="button" class="btn-mini btn-models" id="btn-models" title="Switch model or inspect backend GPU/VRAM (M)">Models ▾</button>
         </div>
       </div>
 
@@ -358,6 +359,49 @@
         </section>
       </aside>
     </main>
+
+    <!-- Model Switcher Modal -->
+    <div class="modal-backdrop hidden" id="model-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="model-modal-title">
+      <div class="modal-card" id="model-modal">
+        <div class="modal-header">
+          <div class="modal-title-group">
+            <h2 class="modal-title" id="model-modal-title">MODEL SWITCHER &amp; BACKEND</h2>
+            <span class="modal-hw-badge" id="model-hw-badge">Detecting hardware…</span>
+          </div>
+          <button type="button" class="btn-mini" id="btn-close-models" aria-label="Close model switcher">✕</button>
+        </div>
+
+        <div class="model-modal-status hidden" id="model-modal-status"></div>
+
+        <div class="model-section-label">PRESET MODELS &amp; MODES</div>
+        <div class="model-presets-grid" id="model-presets-grid"></div>
+
+        <div class="model-section-label">CUSTOM HUGGING FACE MODEL</div>
+        <form class="custom-model-form" id="custom-model-form">
+          <input
+            type="text"
+            id="custom-model-id"
+            class="prompt-input custom-model-input"
+            placeholder="e.g. Qwen/Qwen3-4B-Instruct-2507, google/gemma-3-4b-it, meta-llama/Llama-3.2-3B-Instruct"
+            autocomplete="off"
+          />
+          <label class="inline-select">
+            <span>Dtype</span>
+            <select id="custom-model-dtype">
+              <option value="auto" selected>auto</option>
+              <option value="bf16">bf16</option>
+              <option value="fp16">fp16</option>
+              <option value="fp32">fp32</option>
+            </select>
+          </label>
+          <label class="toggle-chip" title="Load in 4-bit NF4 via bitsandbytes (CUDA only)">
+            <input type="checkbox" id="custom-model-4bit" />
+            <span>4-bit NF4</span>
+          </label>
+          <button type="submit" class="btn btn-primary" id="btn-load-custom-model">Load Model</button>
+        </form>
+      </div>
+    </div>
   </div>
 
   <script type="module" src="/static/app.js"></script>

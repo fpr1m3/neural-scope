@@ -31,6 +31,10 @@ def test_frontend_static_markup_and_css_alignment():
     assert 'id="brush-toolbar"' in html
     assert 'id="btn-auto-orbit"' in html
     assert 'id="steer-active-pill"' in html
+    assert 'id="btn-models"' in html
+    assert 'id="model-modal-backdrop"' in html
+    assert 'id="model-presets-grid"' in html
+    assert 'id="custom-model-form"' in html
     assert "NEXT-TOKEN PROBS" in html
     assert "moe-pathways-toggle" not in html
     assert "moe-pathways-wrap" not in html
@@ -45,6 +49,9 @@ def test_frontend_static_markup_and_css_alignment():
     assert ".logit-tag.tag-sampled" in css
     assert ".brush-toolbar" in css
     assert ".steer-active-pill" in css
+    assert ".btn-models" in css
+    assert ".modal-backdrop" in css
+    assert ".model-preset-card" in css
 
 
 def test_frontend_node_suite():

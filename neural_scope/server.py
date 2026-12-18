@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+from collections.abc import Callable
 import json
 from pathlib import Path
+import secrets
 from typing import Any
 
 import numpy as np
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from neural_scope import __version__
 from neural_scope.engine import GenerationConfig, LiveControls
+from neural_scope.manager import EngineManager, EngineSpec, build_engine
 from neural_scope.protocol import ActivationFrame, pack_frame
 from neural_scope.steering import SteeringManager
 from neural_scope.topology import compute_coactivation_topology, serialize_topology_payload
@@ -23,10 +26,64 @@ STATIC_DIR = Path(__file__).parent / "static"
 COACT_HISTORY_MAX = 64
 
 
-def create_app(engine: Any) -> FastAPI:
-    """Create the FastAPI app wired to a loaded inference engine."""
+def _extract_http_token(request: Request) -> str | None:
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    hdr = request.headers.get("x-neural-scope-token")
+    if hdr:
+        return hdr.strip()
+    q = request.query_params.get("token")
+    return q.strip() if q else None
+
+
+def _extract_ws_token(ws: WebSocket) -> str | None:
+    auth = ws.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    hdr = ws.headers.get("x-neural-scope-token")
+    if hdr:
+        return hdr.strip()
+    q = ws.query_params.get("token")
+    return q.strip() if q else None
+
+
+def _token_matches(provided: str | None, expected: str | None) -> bool:
+    if not expected:
+        return True
+    if not provided:
+        return False
+    return secrets.compare_digest(provided, expected)
+
+
+def create_app(
+    engine: Any,
+    *,
+    allow_model_switch: bool = True,
+    api_token: str | None = None,
+    engine_factory: Callable[[EngineSpec], Any] | None = None,
+) -> FastAPI:
+    """Create the FastAPI app wired to a loaded inference engine (or EngineManager)."""
     app = FastAPI(title="Neural Scope", version=__version__)
-    app.state.engine = engine
+    token_secret = api_token.strip() if api_token and api_token.strip() else None
+
+    if isinstance(engine, EngineManager):
+        manager = engine
+    else:
+        manager = EngineManager(
+            engine,
+            factory=engine_factory or build_engine,
+            allow_model_switch=allow_model_switch,
+            on_engine_change=lambda eng: setattr(app.state, "engine", eng),
+        )
+
+    app.state.manager = manager
+    app.state.engine = manager.engine
+    app.state.api_token = token_secret
+
+    def _require_http_auth(request: Request) -> None:
+        if not _token_matches(_extract_http_token(request), token_secret):
+            raise HTTPException(status_code=401, detail="Invalid or missing Neural Scope token.")
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -34,18 +91,71 @@ def create_app(engine: Any) -> FastAPI:
     async def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
 
-    @app.get("/api/info")
-    async def api_info() -> dict[str, Any]:
-        return engine.info()
+    @app.get("/api/health")
+    async def api_health() -> dict[str, Any]:
+        info = manager.info()
+        return {
+            "status": "ok",
+            "version": __version__,
+            "loading": manager.is_loading,
+            "model_id": info.get("model_id"),
+            "auth_required": bool(token_secret),
+        }
 
-    @app.get("/api/topology")
-    async def api_topology(source: str = "mlp") -> dict[str, Any]:
+    @app.get("/api/info")
+    async def api_info(request: Request) -> dict[str, Any]:
+        _require_http_auth(request)
+        return manager.info()
+
+    @app.get("/api/models")
+    async def api_models(request: Request) -> dict[str, Any]:
+        _require_http_auth(request)
+        return manager.status_payload()
+
+    @app.post("/api/models/load")
+    async def api_models_load(request: Request) -> dict[str, Any]:
+        _require_http_auth(request)
+        try:
+            body = await request.json()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
+
+        try:
+            spec = EngineSpec.from_payload(body)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        try:
+            return await manager.switch_model(spec)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=f"Model load failed: {exc}") from exc
+
+    async def _compute_topology_payload(source: str = "mlp") -> dict[str, Any]:
         eff_src = "mlp" if source == "mlp" else "residual"
-        get_topo = getattr(engine, "get_topology", None)
+        active_engine = manager.engine
+        if active_engine is None:
+            return serialize_topology_payload(
+                {
+                    "source": eff_src,
+                    "mode": "weights",
+                    "n_layers": 0,
+                    "n_neurons": 0,
+                    "shared_across_layers": True,
+                    "method": "No model loaded",
+                    "perm": np.zeros((0, 0), dtype=np.int32),
+                }
+            )
+        get_topo = getattr(active_engine, "get_topology", None)
         if callable(get_topo):
             topo = await asyncio.to_thread(get_topo, eff_src)
             return serialize_topology_payload(topo)
-        info = engine.info()
+        info = active_engine.info()
         n_layers = int(info.get("n_layers", 0))
         n_dim = int(info.get("mlp_dim" if eff_src == "mlp" else "hidden_dim", 0))
         ident = np.broadcast_to(
@@ -63,10 +173,19 @@ def create_app(engine: Any) -> FastAPI:
             }
         )
 
+    @app.get("/api/topology")
+    async def api_topology(request: Request, source: str = "mlp") -> dict[str, Any]:
+        _require_http_auth(request)
+        return await _compute_topology_payload(source)
+
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:
+        if not _token_matches(_extract_ws_token(ws), token_secret):
+            await ws.close(code=4401, reason="Unauthorized")
+            return
+
         await ws.accept()
-        await ws.send_text(json.dumps({"type": "model_info", "model": engine.info()}))
+        await ws.send_text(json.dumps({"type": "model_info", "model": manager.info()}))
 
         steering = SteeringManager()
         controls = LiveControls(steering=steering)
@@ -88,9 +207,17 @@ def create_app(engine: Any) -> FastAPI:
                     gen_task.cancel()
             gen_task = None
 
+        manager.register_client(ws, _stop_active)
+
         async def _run_generation(cfg: GenerationConfig) -> None:
+            active_engine = manager.engine
+            if active_engine is None:
+                await ws.send_text(
+                    json.dumps({"type": "error", "message": "No model is currently loaded."})
+                )
+                return
             try:
-                async for item in engine.stream_generate(cfg, controls):
+                async for item in active_engine.stream_generate(cfg, controls):
                     if isinstance(item, ActivationFrame):
                         src_key = (
                             "mlp"
@@ -121,7 +248,48 @@ def create_app(engine: Any) -> FastAPI:
                 msg = json.loads(raw_msg)
                 cmd = msg.get("type")
 
-                if cmd == "generate":
+                if cmd == "ping":
+                    await ws.send_text(json.dumps({"type": "pong"}))
+
+                elif cmd == "list_models":
+                    payload = manager.status_payload()
+                    payload["type"] = "models_catalog"
+                    await ws.send_text(json.dumps(payload))
+
+                elif cmd == "load_model":
+                    try:
+                        spec = EngineSpec.from_payload(msg)
+                    except ValueError as exc:
+                        await ws.send_text(json.dumps({"type": "error", "message": str(exc)}))
+                        continue
+                    coact_buf["mlp"].clear()
+                    coact_buf["residual"].clear()
+                    steering.clear("all")
+
+                    async def _run_model_switch(target_spec: EngineSpec) -> None:
+                        try:
+                            await manager.switch_model(target_spec)
+                        except Exception as exc:  # noqa: BLE001
+                            try:
+                                await ws.send_text(
+                                    json.dumps({"type": "error", "message": str(exc)})
+                                )
+                            except Exception:  # noqa: BLE001
+                                pass
+
+                    asyncio.create_task(_run_model_switch(spec))
+
+                elif cmd == "generate":
+                    if manager.is_loading or manager.engine is None:
+                        await ws.send_text(
+                            json.dumps(
+                                {
+                                    "type": "error",
+                                    "message": "Model is currently loading; please wait.",
+                                }
+                            )
+                        )
+                        continue
                     await _stop_active()
                     coact_buf["mlp"].clear()
                     coact_buf["residual"].clear()
@@ -224,12 +392,13 @@ def create_app(engine: Any) -> FastAPI:
                             payload["type"] = "topology"
                             await ws.send_text(json.dumps(payload))
                     else:
-                        payload = await api_topology(req_src)
+                        payload = await _compute_topology_payload(req_src)
                         payload["type"] = "topology"
                         await ws.send_text(json.dumps(payload))
         except WebSocketDisconnect:
             await _stop_active()
         finally:
+            manager.unregister_client(ws)
             await _stop_active()
 
     return app

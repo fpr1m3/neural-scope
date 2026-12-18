@@ -27,6 +27,21 @@ const MOE_COLORMAP_GRADIENTS = {
   thermal: "linear-gradient(90deg, #0b1024, #b42a54, #ffecce)",
 };
 
+const DENSE_PRESETS = [
+  {
+    label: "Induction",
+    prompt: "Trace how attention heads and SwiGLU MLP neurons collaborate to predict the next token.",
+  },
+  {
+    label: "Code",
+    prompt: "Write a fast Python function to pack GPU activation tensors into a uint8 ring buffer.",
+  },
+  {
+    label: "Metaphor",
+    prompt: "Describe a 36-layer neural network as a poetic metaphor of a glass orchestra.",
+  },
+];
+
 const MOE_PRESETS = [
   {
     label: "Think + Code",
@@ -51,9 +66,15 @@ const ART_PRESETS = [
   { label: "Supernova", prompt: "Launch multi-layer neural fireworks and radial supernova starbursts" },
 ];
 
+const URL_PARAMS = new URLSearchParams(location.search);
+const API_TOKEN = URL_PARAMS.get("token") || "";
+
 const state = {
   ws: null,
+  wsHeartbeat: null,
   modelInfo: null,
+  modelLoading: false,
+  modelsCatalog: null,
   isMoE: false,
   isArt: false,
   hasLogitLens: true,
@@ -103,6 +124,18 @@ const state = {
 // DOM Elements
 const $ = (id) => document.getElementById(id);
 const modelBadge = $("model-badge");
+const btnModels = $("btn-models");
+const modelModalBackdrop = $("model-modal-backdrop");
+const btnCloseModels = $("btn-close-models");
+const modelHwBadge = $("model-hw-badge");
+const modelModalStatus = $("model-modal-status");
+const modelPresetsGrid = $("model-presets-grid");
+const customModelForm = $("custom-model-form");
+const customModelId = $("custom-model-id");
+const customModelDtype = $("custom-model-dtype");
+const customModel4bit = $("custom-model-4bit");
+const btnLoadCustomModel = $("btn-load-custom-model");
+const btnGenerate = $("btn-generate");
 const statTps = $("stat-tps");
 const statMs = $("stat-ms");
 const statNeuronsLabel = $("stat-neurons-label");
@@ -910,11 +943,69 @@ function configurePresetsForModel(isMoE, isArt = false) {
     installPresets(ART_PRESETS);
     return;
   }
-  if (!isMoE) return;
-  installPresets(MOE_PRESETS);
+  if (isMoE) {
+    installPresets(MOE_PRESETS);
+    return;
+  }
+  installPresets(DENSE_PRESETS);
+}
+
+function resetSessionForModelSwitch() {
+  state.streaming = false;
+  state.paused = false;
+  state.followLive = true;
+  state.selectedLayer = -1;
+  state.pinnedExpert = null;
+  state.pinnedTokenSet.clear();
+  state.promptTokens = [];
+  state.allTokens = [];
+  state.frames = [];
+  state.viewIndex = -1;
+  state.lastRenderedFrame = null;
+  state.topologyMode = "index";
+  state.steerMaps.mlp.clear();
+  state.steerMaps.residual.clear();
+  state.steerOverlays = { mlp: null, residual: null };
+  state.steerSummary = { active_count: 0, mlp_count: 0, residual_count: 0, layers: [] };
+
+  scrubber.value = "0";
+  scrubber.max = "0";
+  scrubber.disabled = true;
+  btnLive.classList.add("active");
+  statStep.textContent = "0 / 0";
+  statTps.textContent = "—";
+  statMs.textContent = "—";
+  statMoe.textContent = "—";
+  logitsList.innerHTML = "";
+  spikesList.innerHTML = "";
+  lensSparklineWrap.classList.add("hidden");
+  pinnedExpertBar.classList.add("hidden");
+  transcriptBody.innerHTML =
+    '<span class="placeholder-note">Press <strong>Generate</strong> to stream activations and attention arcs in real time.</span>';
+
+  neuronRenderer.reset();
+  neuronRenderer.setPermutation(null);
+  moeRenderer.reset();
+  lensRenderer.setState([], -1);
+  attnRenderer.setPromptTokens([]);
+  syncTopologyButtons();
+  syncSteeringUI();
+  updateTransportButtons();
 }
 
 function populateModelSelectors(info) {
+  const prevModel = state.modelInfo;
+  const isSwitch =
+    prevModel !== null &&
+    (prevModel.model_id !== info.model_id ||
+      prevModel.mode !== info.mode ||
+      prevModel.n_layers !== info.n_layers ||
+      prevModel.is_moe !== info.is_moe);
+
+  if (isSwitch) {
+    resetSessionForModelSwitch();
+  }
+
   state.modelInfo = info;
   state.isArt = info.mode === "art";
   state.isMoE = Boolean(info.is_moe && info.n_experts > 0);
@@ -982,6 +1073,10 @@ function populateModelSelectors(info) {
     moeRenderer.moeLayers = info.moe_layers || [];
     neuronDimsLabel.textContent = `${info.n_layers}L × ${info.n_experts}E · Top-${info.moe_top_k}`;
 
+    if (isSwitch) {
+      setAutoOrbit(false);
+      setViewMode("2d");
+    }
     configurePresetsForModel(true, false);
     setSource("experts", false);
   } else {
@@ -1000,6 +1095,11 @@ function populateModelSelectors(info) {
     pinnedExpertBar.classList.add("hidden");
     neuronDimsLabel.textContent = `${info.n_layers}L × ${(info.mlp_dim || 0).toLocaleString()}N`;
 
+    if (isSwitch) {
+      setAutoOrbit(false);
+      setViewMode("2d");
+      configurePresetsForModel(false, false);
+    }
     setSource("mlp", false);
   }
 
@@ -1723,17 +1823,236 @@ function sendJson(obj) {
   }
 }
 
+function escapeHtml(text) {
+  return String(text ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function apiHeaders(extra = {}) {
+  const headers = { ...extra };
+  if (API_TOKEN) {
+    headers["X-Neural-Scope-Token"] = API_TOKEN;
+  }
+  return headers;
+}
+
+function setModelModalStatus(text, tone = "loading") {
+  if (!modelModalStatus) return;
+  if (!text) {
+    modelModalStatus.textContent = "";
+    modelModalStatus.className = "model-modal-status hidden";
+    return;
+  }
+  modelModalStatus.textContent = text;
+  modelModalStatus.className = `model-modal-status ${tone}`;
+}
+
+function formatHardwareBadge(hw, proxyInfo = null) {
+  let base = "CPU Host";
+  if (hw && hw.cuda_available) {
+    const name = hw.gpu_name || "CUDA GPU";
+    const total = typeof hw.vram_total_gb === "number" ? `${hw.vram_total_gb.toFixed(1)} GB` : "";
+    const free = typeof hw.vram_free_gb === "number" ? `${hw.vram_free_gb.toFixed(1)} GB free` : "";
+    const vram = free && total ? `${free} / ${total}` : total;
+    base = vram ? `${name} · ${vram}` : name;
+  } else if (hw && hw.mps_available) {
+    base = "Apple Silicon (MPS)";
+  }
+  if (proxyInfo && proxyInfo.mode === "proxy" && proxyInfo.upstream) {
+    return `${base} · Remote (${proxyInfo.upstream})`;
+  }
+  return base;
+}
+
+function renderModelsModal(catalog, proxyInfo = null) {
+  if (!catalog || !modelPresetsGrid) return;
+  state.modelsCatalog = catalog;
+  if (modelHwBadge) {
+    modelHwBadge.textContent = formatHardwareBadge(catalog.hardware, proxyInfo);
+  }
+  if (catalog.loading && catalog.loading_target) {
+    setModelModalStatus(`Loading ${catalog.loading_target}… (first download may take 1–3 min)`, "loading");
+  } else if (catalog.last_error) {
+    setModelModalStatus(`Last load error: ${catalog.last_error}`, "error");
+  }
+
+  const currentModelId = (state.modelInfo && state.modelInfo.model_id) || "";
+  const currentMode = (state.modelInfo && state.modelInfo.mode) || "";
+  const switchAllowed = catalog.allow_model_switch !== false;
+  const disabled = !switchAllowed || state.modelLoading || Boolean(catalog.loading);
+
+  if (btnLoadCustomModel) btnLoadCustomModel.disabled = disabled;
+  if (customModelId) customModelId.disabled = disabled;
+  if (!switchAllowed) {
+    setModelModalStatus("Runtime model switching is disabled on this server (--no-model-switch).", "error");
+  }
+
+  modelPresetsGrid.innerHTML = "";
+  const presets = Array.isArray(catalog.presets) ? catalog.presets : [];
+  for (const preset of presets) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const isActive =
+      (preset.mode === "hf" && currentModelId === preset.model_id) ||
+      (preset.mode !== "hf" && currentModelId === preset.model_id) ||
+      (preset.mode === "art" && currentMode === "art");
+    btn.className = isActive ? "model-preset-card active" : "model-preset-card";
+    btn.disabled = disabled;
+    btn.dataset.presetId = preset.id;
+
+    let fitLabel = preset.vram_gb > 0 ? `~${preset.vram_gb} GB` : "Zero DL";
+    let fitCls = "model-fit-pill";
+    if (preset.fits_vram === true) {
+      fitCls += " fits";
+      if (preset.vram_gb > 0) fitLabel = `~${preset.vram_gb} GB · Fits`;
+    } else if (preset.fits_vram === false) {
+      fitCls += " tight";
+      fitLabel = preset.load_in_4bit && !(catalog.hardware && catalog.hardware.cuda_available)
+        ? "CUDA 4-bit"
+        : `~${preset.vram_gb} GB · Tight`;
+    }
+
+    btn.innerHTML = `
+      <div class="model-preset-top">
+        <span class="model-preset-title">${escapeHtml(preset.label)}</span>
+        <span class="${fitCls}">${escapeHtml(fitLabel)}</span>
+      </div>
+      <span class="model-preset-meta">${escapeHtml(preset.arch)} · ${escapeHtml(preset.tier)}</span>
+      <span class="model-preset-id">${escapeHtml(preset.model_id)}</span>
+    `;
+    btn.addEventListener("click", () => {
+      requestModelSwitch({
+        mode: preset.mode,
+        model_id: preset.model_id,
+        dtype: preset.dtype || "auto",
+        load_in_4bit: Boolean(preset.load_in_4bit),
+        art_scene: preset.art_scene || "torus_knot",
+      });
+    });
+    modelPresetsGrid.appendChild(btn);
+  }
+}
+
+async function fetchModelsCatalog() {
+  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+    sendJson({ type: "list_models" });
+    return;
+  }
+  try {
+    const [modelsRes, proxyRes] = await Promise.all([
+      fetch("/api/models", { headers: apiHeaders() }),
+      fetch("/api/proxy-status").catch(() => null),
+    ]);
+    if (!modelsRes.ok) {
+      setModelModalStatus(`Failed to query /api/models (HTTP ${modelsRes.status})`, "error");
+      return;
+    }
+    const catalog = await modelsRes.json();
+    let proxyInfo = null;
+    if (proxyRes && proxyRes.ok) {
+      try {
+        proxyInfo = await proxyRes.json();
+      } catch {
+        proxyInfo = null;
+      }
+    }
+    renderModelsModal(catalog, proxyInfo);
+  } catch (err) {
+    setModelModalStatus(`Could not reach backend /api/models: ${err.message || err}`, "error");
+  }
+}
+
+function openModelModal() {
+  if (!modelModalBackdrop) return;
+  modelModalBackdrop.classList.remove("hidden");
+  if (!state.modelLoading) {
+    setModelModalStatus("");
+  }
+  fetchModelsCatalog();
+}
+
+function closeModelModal() {
+  if (!modelModalBackdrop) return;
+  modelModalBackdrop.classList.add("hidden");
+}
+
+async function requestModelSwitch(payload) {
+  if (state.modelLoading) return;
+  const label = payload.mode === "hf" ? payload.model_id : payload.mode;
+  state.modelLoading = true;
+  updateTransportButtons();
+  setConnStatus("loading", "Loading…");
+  setModelModalStatus(`Loading ${label}… (releasing VRAM and initializing weights)`, "loading");
+  if (state.modelsCatalog) {
+    renderModelsModal({ ...state.modelsCatalog, loading: true, loading_target: label });
+  }
+
+  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+    sendJson({ type: "load_model", ...payload });
+    return;
+  }
+
+  try {
+    const res = await fetch("/api/models/load", {
+      method: "POST",
+      headers: apiHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const detail = data.detail || data.message || `HTTP ${res.status}`;
+      state.modelLoading = false;
+      updateTransportButtons();
+      setConnStatus("error", "Load Error");
+      setModelModalStatus(`Model load failed: ${detail}`, "error");
+      fetchModelsCatalog();
+      return;
+    }
+    state.modelLoading = false;
+    updateTransportButtons();
+    setConnStatus("connected", "Ready");
+    setModelModalStatus(`Loaded ${(data.model && data.model.model_id) || label}`, "ready");
+    if (data.model) {
+      populateModelSelectors(data.model);
+    }
+    setTimeout(() => {
+      if (!state.modelLoading) closeModelModal();
+    }, 350);
+  } catch (err) {
+    state.modelLoading = false;
+    updateTransportButtons();
+    setConnStatus("error", "Load Error");
+    setModelModalStatus(`Model load request failed: ${err.message || err}`, "error");
+  }
+}
+
 function connectWebSocket() {
+  if (state.wsHeartbeat) {
+    clearInterval(state.wsHeartbeat);
+    state.wsHeartbeat = null;
+  }
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  const ws = new WebSocket(`${proto}//${location.host}/ws`);
+  const qs = API_TOKEN ? `?token=${encodeURIComponent(API_TOKEN)}` : "";
+  const ws = new WebSocket(`${proto}//${location.host}/ws${qs}`);
   ws.binaryType = "arraybuffer";
   state.ws = ws;
 
   ws.onopen = () => {
-    setConnStatus("connected", "Connected");
+    setConnStatus(state.modelLoading ? "loading" : "connected", state.modelLoading ? "Loading…" : "Connected");
+    state.wsHeartbeat = setInterval(() => {
+      sendJson({ type: "ping" });
+    }, 25000);
   };
 
   ws.onclose = () => {
+    if (state.wsHeartbeat) {
+      clearInterval(state.wsHeartbeat);
+      state.wsHeartbeat = null;
+    }
     setConnStatus("error", "Disconnected");
     state.streaming = false;
     updateTransportButtons();
@@ -1761,8 +2080,37 @@ function connectWebSocket() {
     }
 
     const msg = JSON.parse(evt.data);
-    if (msg.type === "model_info") {
+    if (msg.type === "pong") {
+      return;
+    } else if (msg.type === "models_catalog") {
+      renderModelsModal(msg, msg.proxy || null);
+    } else if (msg.type === "model_info") {
       populateModelSelectors(msg.model);
+    } else if (msg.type === "model_loading") {
+      if (msg.status === "loading") {
+        state.modelLoading = true;
+        state.streaming = false;
+        setConnStatus("loading", "Loading…");
+        modelBadge.textContent = `Loading ${msg.model_id || "model"}…`;
+        setModelModalStatus(`Loading ${msg.model_id || "model"}…`, "loading");
+        updateTransportButtons();
+      } else if (msg.status === "ready") {
+        state.modelLoading = false;
+        setConnStatus("connected", "Ready");
+        setModelModalStatus(`Loaded ${msg.model_id || "model"}`, "ready");
+        if (msg.hardware && modelHwBadge) {
+          modelHwBadge.textContent = formatHardwareBadge(msg.hardware);
+        }
+        updateTransportButtons();
+        setTimeout(() => {
+          if (!state.modelLoading) closeModelModal();
+        }, 350);
+      } else if (msg.status === "error") {
+        state.modelLoading = false;
+        setConnStatus("error", "Load Error");
+        setModelModalStatus(`Model load failed: ${msg.message || "unknown error"}`, "error");
+        updateTransportButtons();
+      }
     } else if (msg.type === "session_start") {
       state.streaming = true;
       state.paused = false;
@@ -1833,6 +2181,7 @@ function connectWebSocket() {
 }
 
 function updateTransportButtons() {
+  if (btnGenerate) btnGenerate.disabled = state.modelLoading;
   btnStop.disabled = !state.streaming;
   btnPause.disabled = !state.streaming;
   btnStep.disabled = !state.streaming;
@@ -1840,6 +2189,7 @@ function updateTransportButtons() {
 }
 
 function triggerGenerate() {
+  if (state.modelLoading) return;
   const prompt = promptInput.value.trim();
   if (!prompt) return;
   sendJson({
@@ -2111,9 +2461,75 @@ attnMinSlider.addEventListener("input", () => {
   attnRenderer.refresh();
 });
 
+// Model Switcher modal controls
+if (btnModels) {
+  btnModels.addEventListener("click", () => {
+    openModelModal();
+  });
+}
+
+if (modelBadge) {
+  modelBadge.addEventListener("click", () => {
+    openModelModal();
+  });
+}
+
+if (btnCloseModels) {
+  btnCloseModels.addEventListener("click", () => {
+    closeModelModal();
+  });
+}
+
+if (modelModalBackdrop) {
+  modelModalBackdrop.addEventListener("click", (e) => {
+    if (e.target === modelModalBackdrop) {
+      closeModelModal();
+    }
+  });
+}
+
+if (customModelForm) {
+  customModelForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const modelId = (customModelId && customModelId.value.trim()) || "";
+    if (!modelId) {
+      setModelModalStatus("Enter a Hugging Face model ID (e.g. Qwen/Qwen3-4B-Instruct-2507).", "error");
+      return;
+    }
+    requestModelSwitch({
+      mode: "hf",
+      model_id: modelId,
+      dtype: (customModelDtype && customModelDtype.value) || "auto",
+      load_in_4bit: Boolean(customModel4bit && customModel4bit.checked),
+    });
+  });
+}
+
 // Keyboard shortcuts
 window.addEventListener("keydown", (e) => {
-  if (document.activeElement === promptInput) return;
+  if (e.key === "Escape" && modelModalBackdrop && !modelModalBackdrop.classList.contains("hidden")) {
+    closeModelModal();
+    return;
+  }
+  const activeTag = document.activeElement && document.activeElement.tagName;
+  if (
+    document.activeElement === promptInput ||
+    document.activeElement === customModelId ||
+    activeTag === "INPUT" ||
+    activeTag === "TEXTAREA" ||
+    activeTag === "SELECT"
+  ) {
+    return;
+  }
+  if (e.key === "m" || e.key === "M") {
+    e.preventDefault();
+    if (modelModalBackdrop && !modelModalBackdrop.classList.contains("hidden")) {
+      closeModelModal();
+    } else {
+      openModelModal();
+    }
+    return;
+  }
   if (e.code === "Space" && state.streaming) {
     e.preventDefault();
     sendJson({ type: state.paused ? "resume" : "pause" });
