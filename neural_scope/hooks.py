@@ -666,11 +666,18 @@ class TransformerHookBank:
             self._shared_norm_buf[i] = None
 
     def remove(self) -> None:
-        """Detach all PyTorch hooks cleanly."""
+        """Detach all PyTorch hooks and drop module/tensor references so VRAM can be freed."""
         for h in self._handles:
             h.remove()
         self._handles.clear()
         self.clear_step()
+        self.reset_ema()
+        self.clear_steering()
+        self.model = None  # type: ignore[assignment]
+        self.layers = []
+        self.moe_specs.clear()
+        self.final_norm = None
+        self.lm_head = None
 
     @staticmethod
     def _stack_to_device(tensors: list[torch.Tensor]) -> torch.Tensor:

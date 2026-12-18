@@ -277,6 +277,25 @@ def get_hardware_info() -> dict[str, Any]:
     return info
 
 
+def _flush_device_cache() -> None:
+    """Force garbage collection and return unused reserved blocks from CUDA/MPS allocators."""
+    gc.collect()
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+            torch.cuda.empty_cache()
+            if hasattr(torch.cuda, "ipc_collect"):
+                torch.cuda.ipc_collect()
+        elif hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache"):
+            if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+                torch.mps.empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def release_engine_memory(engine: Any) -> None:
     """Detach forward hooks and release model references + CUDA/MPS caches."""
     if engine is None:
@@ -287,26 +306,33 @@ def release_engine_memory(engine: Any) -> None:
             hooks.remove()
         except Exception:  # noqa: BLE001
             pass
-    for attr in ("model", "tokenizer", "hooks", "_topology_cache"):
+    del hooks
+
+    model = getattr(engine, "model", None)
+    if model is not None:
+        try:
+            from accelerate.hooks import remove_hook_from_submodules
+
+            remove_hook_from_submodules(model)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            for mod in model.modules():
+                qstates = getattr(mod, "_qstates", None)
+                if isinstance(qstates, dict):
+                    qstates.clear()
+        except Exception:  # noqa: BLE001
+            pass
+    del model
+
+    for attr in ("model", "tokenizer", "hooks", "_topology_cache", "_tok_cache"):
         if hasattr(engine, attr):
             try:
                 setattr(engine, attr, None)
             except Exception:  # noqa: BLE001
                 pass
     del engine
-    gc.collect()
-    try:
-        import torch
-
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-            if hasattr(torch.cuda, "ipc_collect"):
-                torch.cuda.ipc_collect()
-        elif hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache"):
-            if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-                torch.mps.empty_cache()
-    except Exception:  # noqa: BLE001
-        pass
+    _flush_device_cache()
 
 
 class EngineManager:
@@ -456,6 +482,7 @@ class EngineManager:
                     self._on_engine_change(None)
                 await asyncio.to_thread(release_engine_memory, old_engine)
                 old_engine = None
+                await asyncio.to_thread(_flush_device_cache)
 
             try:
                 new_engine = await asyncio.to_thread(self._factory, spec)
@@ -479,6 +506,8 @@ class EngineManager:
                 self._on_engine_change(new_engine)
             if old_engine is not None:
                 await asyncio.to_thread(release_engine_memory, old_engine)
+                old_engine = None
+                await asyncio.to_thread(_flush_device_cache)
 
             self._loading = False
             self._loading_target = None

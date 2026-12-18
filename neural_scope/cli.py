@@ -140,9 +140,8 @@ def main(argv: list[str] | None = None) -> int:
             load_in_4bit=args.load_in_4bit,
         )
 
-    engine = build_engine(spec)
     app = create_app(
-        engine,
+        build_engine(spec),
         allow_model_switch=not args.no_model_switch,
         api_token=api_token,
     )

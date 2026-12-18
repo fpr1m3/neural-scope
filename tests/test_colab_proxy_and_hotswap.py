@@ -281,3 +281,23 @@ def test_colab_notebook_structure():
     assert "neural-scope --proxy" in all_source
     assert "/api/models/load" in all_source
     assert "cloudflared" in all_source
+
+
+def test_release_engine_memory_drops_pytorch_model_and_hooks():
+    """Verify release_engine_memory breaks all reference cycles so PyTorch models & hooks are GC'd."""
+    import gc
+    import weakref
+
+    from neural_scope.manager import EngineSpec, build_engine, release_engine_memory
+
+    engine = build_engine(EngineSpec(mode="tiny_moe_test", device="cpu", dtype="fp32"))
+    model_ref = weakref.ref(engine.model)
+    hooks_ref = weakref.ref(engine.hooks)
+
+    release_engine_memory(engine)
+    del engine
+    gc.collect()
+
+    assert model_ref() is None, "PyTorch model was still referenced after release_engine_memory()"
+    assert hooks_ref() is None, "TransformerHookBank was still referenced after release_engine_memory()"
+
