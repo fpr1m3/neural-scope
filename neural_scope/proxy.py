@@ -65,6 +65,7 @@ def _safe_static_file(rel_path: str) -> Path | None:
 def _ws_connect_kwargs(api_token: str | None) -> dict[str, Any]:
     kwargs: dict[str, Any] = {
         "max_size": None,
+        "max_queue": 4,
         "ping_interval": 20,
         "ping_timeout": 60,
         "open_timeout": 15,

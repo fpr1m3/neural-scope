@@ -81,6 +81,7 @@ const state = {
   hasTopology: true,
   hasSteering: true,
   streaming: false,
+  stopPending: false,
   paused: false,
   followLive: true,
   viewMode: "2d",         // "2d" | "3d"
@@ -106,7 +107,7 @@ const state = {
   lensDisplay: "cascade", // "cascade" | "grid"
   lensMetric: "prob",     // "prob" | "entropy" | "kl"
   logitsFollowLayer: true,
-  maxTps: 12,
+  maxTps: 4,
   selectedLayer: -1,
   pinnedExpert: null,     // { layer, expert } | null
   pinnedTokenSet: new Set(),
@@ -1871,8 +1872,11 @@ function formatHardwareBadge(hw, proxyInfo = null) {
 function renderModelsModal(catalog, proxyInfo = null) {
   if (!catalog || !modelPresetsGrid) return;
   state.modelsCatalog = catalog;
+  if (proxyInfo) {
+    state.proxyInfo = proxyInfo;
+  }
   if (modelHwBadge) {
-    modelHwBadge.textContent = formatHardwareBadge(catalog.hardware, proxyInfo);
+    modelHwBadge.textContent = formatHardwareBadge(catalog.hardware, proxyInfo || state.proxyInfo || null);
   }
   if (catalog.loading && catalog.loading_target) {
     setModelModalStatus(`Loading ${catalog.loading_target}… (first download may take 1–3 min)`, "loading");
@@ -2061,6 +2065,9 @@ function connectWebSocket() {
 
   ws.onmessage = (evt) => {
     if (evt.data instanceof ArrayBuffer) {
+      if (state.stopPending) {
+        return;
+      }
       const frame = decodeBinaryFrame(evt.data);
       if (!frame.meta.is_prompt) {
         state.allTokens.push(frame.meta.token_text);
@@ -2090,6 +2097,7 @@ function connectWebSocket() {
       if (msg.status === "loading") {
         state.modelLoading = true;
         state.streaming = false;
+        state.stopPending = false;
         setConnStatus("loading", "Loading…");
         modelBadge.textContent = `Loading ${msg.model_id || "model"}…`;
         setModelModalStatus(`Loading ${msg.model_id || "model"}…`, "loading");
@@ -2099,7 +2107,7 @@ function connectWebSocket() {
         setConnStatus("connected", "Ready");
         setModelModalStatus(`Loaded ${msg.model_id || "model"}`, "ready");
         if (msg.hardware && modelHwBadge) {
-          modelHwBadge.textContent = formatHardwareBadge(msg.hardware);
+          modelHwBadge.textContent = formatHardwareBadge(msg.hardware, state.proxyInfo || null);
         }
         updateTransportButtons();
         setTimeout(() => {
@@ -2113,6 +2121,7 @@ function connectWebSocket() {
       }
     } else if (msg.type === "session_start") {
       state.streaming = true;
+      state.stopPending = false;
       state.paused = false;
       state.followLive = true;
       btnLive.classList.add("active");
@@ -2164,6 +2173,7 @@ function connectWebSocket() {
       syncSteeringUI();
     } else if (msg.type === "session_end" || msg.type === "stopped") {
       state.streaming = false;
+      state.stopPending = false;
       state.paused = false;
       setConnStatus("connected", "Ready");
       updateTransportButtons();
@@ -2173,6 +2183,7 @@ function connectWebSocket() {
       updateTransportButtons();
     } else if (msg.type === "error") {
       state.streaming = false;
+      state.stopPending = false;
       setConnStatus("error", "Error");
       transcriptBody.textContent = `Error: ${msg.message}`;
       updateTransportButtons();
@@ -2182,9 +2193,9 @@ function connectWebSocket() {
 
 function updateTransportButtons() {
   if (btnGenerate) btnGenerate.disabled = state.modelLoading;
-  btnStop.disabled = !state.streaming;
-  btnPause.disabled = !state.streaming;
-  btnStep.disabled = !state.streaming;
+  btnStop.disabled = !state.streaming || state.stopPending;
+  btnPause.disabled = !state.streaming || state.stopPending;
+  btnStep.disabled = !state.streaming || state.stopPending;
   btnPause.textContent = state.paused ? "Resume" : "Pause";
 }
 
@@ -2192,6 +2203,7 @@ function triggerGenerate() {
   if (state.modelLoading) return;
   const prompt = promptInput.value.trim();
   if (!prompt) return;
+  state.stopPending = false;
   sendJson({
     type: "generate",
     prompt,
@@ -2216,7 +2228,14 @@ document.querySelectorAll("[data-preset]").forEach((btn) => {
   });
 });
 
-btnStop.addEventListener("click", () => sendJson({ type: "stop" }));
+btnStop.addEventListener("click", () => {
+  state.stopPending = true;
+  state.streaming = false;
+  state.paused = false;
+  setConnStatus("connected", "Stopping…");
+  updateTransportButtons();
+  sendJson({ type: "stop" });
+});
 btnPause.addEventListener("click", () => sendJson({ type: state.paused ? "resume" : "pause" }));
 btnStep.addEventListener("click", () => sendJson({ type: "step" }));
 
