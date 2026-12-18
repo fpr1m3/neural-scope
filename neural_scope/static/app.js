@@ -87,6 +87,7 @@ const state = {
   saeCatalog: null,
   saeDisplay: "concepts", // "concepts" | "timeline"
   pinnedSaeFeature: null, // number | null
+  saeStrength: 150,       // alpha multiplier for SAE concept steering (±alpha * W_dec[f])
   saeSteerMap: new Map(), // feature_id -> { mode, strength, label }
   saeLabelMap: new Map(), // feature_id -> { label, url }
   streaming: false,
@@ -247,6 +248,8 @@ const saeL0Val = $("sae-l0-val");
 const saeL0Bar = $("sae-l0-bar");
 const saeFveVal = $("sae-fve-val");
 const saeFveBar = $("sae-fve-bar");
+const saeStrengthSlider = $("sae-strength-slider");
+const saeStrengthVal = $("sae-strength-val");
 const saeSteerStrip = $("sae-steer-strip");
 const saeSteerLabel = $("sae-steer-label");
 const btnClearSaeSteer = $("btn-clear-sae-steer");
@@ -2066,8 +2069,8 @@ function renderSAEInspector(frame) {
       return b;
     };
 
-    actRow.appendChild(mkSteerBtn("boost", "+ Boost", "active-boost", "Inject +15·W_dec[f] into the residual stream"));
-    actRow.appendChild(mkSteerBtn("suppress", "− Suppress", "active-suppress", "Subtract 15·W_dec[f] from the residual stream"));
+    actRow.appendChild(mkSteerBtn("boost", "+ Boost", "active-boost", `Inject +${state.saeStrength}·W_dec[f] into the residual stream`));
+    actRow.appendChild(mkSteerBtn("suppress", "− Suppress", "active-suppress", `Subtract ${state.saeStrength}·W_dec[f] from the residual stream`));
     actRow.appendChild(mkSteerBtn("ablate", "0 Ablate", "active-ablate", "Clamp this SAE concept to zero on every forward pass"));
 
     if (npUrl) {
@@ -2076,7 +2079,8 @@ function renderSAEInspector(frame) {
       link.href = npUrl;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
-      link.textContent = "Neuronpedia ↗";
+      link.textContent = "NP ↗";
+      link.title = "Inspect feature explanation & top activations on Neuronpedia";
       link.addEventListener("click", (e) => e.stopPropagation());
       actRow.appendChild(link);
     }
@@ -2646,7 +2650,7 @@ function toggleSaeSteering(featureId, mode, label = "") {
     state.saeSteerMap.delete(fid);
     sendJson({ type: "steer_sae", op: "remove", feature_id: fid });
   } else {
-    const strength = mode === "ablate" ? 0.0 : 15.0;
+    const strength = mode === "ablate" ? 0.0 : state.saeStrength;
     state.saeSteerMap.set(fid, { feature_id: fid, mode, strength, label });
     sendJson({ type: "steer_sae", op: "set", feature_id: fid, mode, strength, label });
   }
@@ -3080,6 +3084,28 @@ document.querySelectorAll("[data-sae-display]").forEach((btn) => {
 if (btnClearSaeSteer) {
   btnClearSaeSteer.addEventListener("click", () => {
     clearSaeSteering();
+  });
+}
+
+if (saeStrengthSlider) {
+  saeStrengthSlider.addEventListener("input", () => {
+    const v = Number(saeStrengthSlider.value) || 150;
+    state.saeStrength = v;
+    if (saeStrengthVal) saeStrengthVal.textContent = String(v);
+    for (const [fid, entry] of state.saeSteerMap.entries()) {
+      if (entry.mode === "boost" || entry.mode === "suppress") {
+        entry.strength = v;
+        sendJson({
+          type: "steer_sae",
+          op: "set",
+          feature_id: fid,
+          mode: entry.mode,
+          strength: v,
+          label: entry.label || "",
+        });
+      }
+    }
+    saeRenderer.render();
   });
 }
 

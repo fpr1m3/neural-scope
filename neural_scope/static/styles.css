@@ -1671,7 +1671,32 @@ html, body {
   background: rgba(56, 232, 255, 0.08);
 }
 
-.sae-concept-head {
+.sae-strength-row {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-dim);
+  padding-top: 2px;
+}
+
+.sae-strength-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--emerald);
+}
+
+.sae-strength-row strong {
+  min-width: 28px;
+  text-align: right;
+  color: var(--emerald);
+  font-size: 10.5px;
+}
+
+.sae-concept-head,
+.sae-concept-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1702,17 +1727,20 @@ html, body {
   align-items: center;
   gap: 4px;
   margin-top: 2px;
+  flex-wrap: nowrap;
 }
 
 .sae-steer-btn {
   font-family: var(--font-mono);
   font-size: 9.5px;
-  padding: 1px 6px;
+  padding: 2px 5px;
   border-radius: 4px;
   border: 1px solid var(--border-hi);
   background: var(--surface);
   color: var(--text-dim);
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .sae-steer-btn:hover {
@@ -1744,6 +1772,8 @@ html, body {
   font-size: 9.5px;
   color: var(--violet);
   text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .sae-np-link:hover {
