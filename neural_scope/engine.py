@@ -216,6 +216,15 @@ class PyTorchInferenceEngine:
                 "low_cpu_mem_usage": True,
                 dtype_key: self.dtype,
             }
+            if self.device == "cuda":
+                # Pin directly to the active GPU on single-GPU hosts (e.g. Colab T4/L4/A100, RTX 4090)
+                # so transformers/accelerate streams shards straight into GPU VRAM instead of loading
+                # the entire checkpoint into CPU System RAM first (and avoids "auto" spilling lm_head).
+                if torch.cuda.device_count() == 1:
+                    load_kwargs["device_map"] = {"": torch.cuda.current_device()}
+                else:
+                    load_kwargs["device_map"] = "auto"
+
             if self.load_in_4bit:
                 from transformers import BitsAndBytesConfig
 
@@ -225,18 +234,12 @@ class PyTorchInferenceEngine:
                     bnb_4bit_quant_type="nf4",
                     bnb_4bit_use_double_quant=True,
                 )
-                # On single-GPU setups (e.g. 24 GB RTX 4090), pin directly to the active GPU
-                # rather than "auto", which applies a double 0.9*0.9 safety discount and can
-                # falsely spill lm_head to CPU for ~16-17 GB 4-bit MoE models.
-                if torch.cuda.device_count() == 1:
-                    load_kwargs["device_map"] = {"": torch.cuda.current_device()}
-                else:
-                    load_kwargs["device_map"] = "auto"
 
             quant_tag = "4-bit NF4" if self.load_in_4bit else str(self.dtype).replace("torch.", "")
             print(
                 f"[neural-scope] Loading model {model_id} on {self.device} "
-                f"({quant_tag}, eager attention)..."
+                f"({quant_tag}, eager attention)...",
+                flush=True,
             )
             if self.load_in_4bit:
                 from neural_scope.quant_moe import enable_bnb_4bit_fused_moe
@@ -245,7 +248,19 @@ class PyTorchInferenceEngine:
                     self.model = AutoModelForCausalLM.from_pretrained(model_id, **load_kwargs)
             else:
                 self.model = AutoModelForCausalLM.from_pretrained(model_id, **load_kwargs)
-                self.model = self.model.to(self.device)
+                if "device_map" not in load_kwargs:
+                    self.model = self.model.to(self.device)
+
+            if self.device == "cuda" and torch.cuda.is_available():
+                dev = torch.cuda.current_device()
+                alloc_gb = torch.cuda.memory_allocated(dev) / (1024**3)
+                res_gb = torch.cuda.memory_reserved(dev) / (1024**3)
+                first_dev = next((p.device for p in self.model.parameters()), torch.device("cpu"))
+                print(
+                    f"[neural-scope] Weights placed on {first_dev} | "
+                    f"GPU VRAM: {alloc_gb:.2f} GB allocated ({res_gb:.2f} GB reserved)",
+                    flush=True,
+                )
 
         self.model.eval()
         self.hooks = TransformerHookBank(self.model)
