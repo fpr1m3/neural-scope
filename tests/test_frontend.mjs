@@ -273,6 +273,9 @@ function createMockWebGL2Context() {
     uniform1f(loc, v) {
       loc.prog.uniforms[loc.name] = v;
     },
+    uniform1fv(loc, arr) {
+      loc.prog.uniforms[loc.name] = Array.from(arr);
+    },
     uniform2f(loc, a, b) {
       loc.prog.uniforms[loc.name] = [a, b];
     },
@@ -342,6 +345,9 @@ class MockElement extends MockEventTarget {
     this._ctx2d = null;
     this._gl2 = null;
   }
+  get options() {
+    return this.children;
+  }
   get className() {
     return this.classList._toString();
   }
@@ -386,6 +392,17 @@ class MockElement extends MockEventTarget {
       const probM = this._innerHTML.match(/class="logit-prob">([^<]+)</);
       probSpan.textContent = probM ? probM[1] : "";
       this.children.push(tokSpan, probSpan);
+    } else if (this._innerHTML.includes("loop-coda-tok")) {
+      const tok = new MockElement("span");
+      const clsM = this._innerHTML.match(/class="(loop-coda-tok[^"]*)"/);
+      tok.className = clsM ? clsM[1] : "loop-coda-tok";
+      this.children.push(tok);
+      if (this._innerHTML.includes("loop-coda-flip")) {
+        const flip = new MockElement("span");
+        flip.className = "loop-coda-flip";
+        flip.textContent = "→";
+        this.children.push(flip);
+      }
     } else if (this._innerHTML.includes("expert-val")) {
       const idSpan = new MockElement("span");
       idSpan.className = "spike-id";
@@ -533,7 +550,7 @@ const { NeuronWebGLRenderer } = await import(
 const { MoERoutingRenderer } = await import(
   pathToFileURL(path.join(STATIC_DIR, "moe_viz.js")).href
 );
-const { LogitLensRenderer } = await import(
+const { LogitLensRenderer, drawLensSparkline } = await import(
   pathToFileURL(path.join(STATIC_DIR, "logit_lens.js")).href
 );
 
@@ -1599,3 +1616,489 @@ test("NeuronWebGLRenderer remaps cortical topology, preserves canonical IDs, and
   assert.equal(paintedBatches[0][0].layer, 1);
   assert.equal(paintedBatches[0][0].mode, "ablate");
 });
+
+// =========================================================================
+// Test 7: Loop Transformer UI (Rail Brackets, Sibling Highlight, Loop Pass
+// Dynamics, Coda Mode Toggle, Multi-Visit Pin Scope & Pass Boundaries)
+// =========================================================================
+test("app.js & renderers handle looped models: rail brackets, sibling highlights, Loop Pass Dynamics, Coda toggle, multi-visit pins, and pass switches", async () => {
+  const { doc } = installGlobalEnv();
+
+  const html = fs.readFileSync(path.join(STATIC_DIR, "index.html"), "utf-8");
+  assert.ok(html.includes("panel-loop-dynamics"));
+  assert.ok(html.includes("loop-passes-select"));
+  assert.ok(html.includes("coda-lens-select"));
+  assert.ok(html.includes("btn-pin-scope"));
+
+  const mkId = (tag, id, extra = {}) => {
+    const el = new MockElement(tag, id);
+    Object.assign(el, extra);
+    if (tag === "canvas") {
+      el._rect = { left: 0, top: 0, width: 600, height: 480 };
+      if (id === "neuron-canvas") el._gl2 = createMockWebGL2Context();
+      else el._ctx2d = createMock2DContext();
+    }
+    return doc.register(el);
+  };
+
+  const ids = [
+    ["span", "model-badge"],
+    ["strong", "stat-tps"],
+    ["strong", "stat-ms"],
+    ["span", "stat-neurons-label"],
+    ["strong", "stat-neurons"],
+    ["div", "metric-moe-routing"],
+    ["strong", "stat-moe"],
+    ["strong", "stat-step"],
+    ["div", "conn-pill"],
+    ["span", "conn-label"],
+    ["form", "prompt-form"],
+    ["input", "prompt-input"],
+    ["div", "preset-group"],
+    ["button", "btn-stop"],
+    ["button", "btn-pause"],
+    ["button", "btn-step"],
+    ["label", "loop-passes-wrap"],
+    ["select", "loop-passes-select", { value: "3" }],
+    ["select", "speed-select", { value: "4" }],
+    ["input", "history-scrubber", { value: "0" }],
+    ["button", "btn-live"],
+    ["h2", "primary-panel-title"],
+    ["span", "neuron-dims-label"],
+    ["button", "steer-active-pill"],
+    ["div", "neuron-hud"],
+    ["span", "legend-bar"],
+    ["span", "legend-lo"],
+    ["span", "legend-hi"],
+    ["div", "layer-rail"],
+    ["div", "layer-rail-viewport"],
+    ["div", "layer-rail-track"],
+    ["canvas", "neuron-canvas"],
+    ["canvas", "moe-canvas"],
+    ["canvas", "lens-canvas"],
+    ["canvas", "sae-canvas"],
+    ["div", "view-mode-group"],
+    ["button", "btn-auto-orbit"],
+    ["div", "moe-display-group"],
+    ["div", "lens-display-group"],
+    ["div", "sae-display-group"],
+    ["select", "lens-metric-select", { value: "prob" }],
+    ["select", "coda-lens-select", { value: "block_final" }],
+    ["div", "topology-group"],
+    ["div", "norm-group"],
+    ["select", "colormap-select", { value: "cyber" }],
+    ["label", "gain-slider-wrap"],
+    ["label", "gate-slider-wrap"],
+    ["label", "trail-slider-wrap"],
+    ["input", "gain-slider", { value: "1.35" }],
+    ["input", "threshold-slider", { value: "0.06" }],
+    ["input", "trail-slider", { value: "0.55" }],
+    ["button", "btn-brush-toggle"],
+    ["button", "btn-reset-view"],
+    ["div", "brush-toolbar"],
+    ["input", "brush-radius-slider", { value: "4" }],
+    ["span", "brush-radius-val"],
+    ["label", "brush-strength-wrap"],
+    ["input", "brush-strength-slider", { value: "3.0" }],
+    ["span", "brush-strength-val"],
+    ["span", "brush-status"],
+    ["button", "btn-clear-steer"],
+    ["span", "attn-scope-label"],
+    ["select", "attn-layer-select", { value: "-1" }],
+    ["select", "attn-head-select", { value: "mean" }],
+    ["div", "head-strip-wrap"],
+    ["div", "head-strip"],
+    ["label", "hide-sink-wrap"],
+    ["span", "hide-sink-label"],
+    ["input", "hide-sink-toggle", { checked: true }],
+    ["input", "attn-min-slider", { value: "0.025" }],
+    ["canvas", "arc-canvas"],
+    ["div", "token-rail"],
+    ["aside", "inspector-column"],
+    ["div", "transcript-body"],
+    ["span", "transcript-hint"],
+    ["h2", "logits-panel-title"],
+    ["button", "logits-lens-pill"],
+    ["span", "logits-hint"],
+    ["div", "logits-list"],
+    ["div", "lens-sparkline-wrap"],
+    ["span", "lens-sparkline-meta"],
+    ["canvas", "lens-sparkline"],
+    ["section", "panel-loop-dynamics"],
+    ["button", "btn-loop-coda-mode"],
+    ["span", "loop-panel-hint"],
+    ["div", "loop-passes-list"],
+    ["div", "spikes-list"],
+    ["h2", "inspector-panel-title"],
+    ["span", "inspector-panel-hint"],
+    ["div", "moe-inspector-tabs"],
+    ["div", "moe-telemetry-box"],
+    ["strong", "moe-entropy-val"],
+    ["div", "moe-entropy-bar"],
+    ["strong", "moe-turnover-val"],
+    ["div", "moe-turnover-bar"],
+    ["div", "sae-telemetry-box"],
+    ["div", "pinned-expert-bar"],
+    ["span", "pinned-expert-label"],
+    ["button", "btn-pin-scope"],
+    ["button", "btn-clear-expert"],
+  ];
+  for (const [tag, id, extra] of ids) mkId(tag, id, extra);
+
+  const mkSeg = (dataKey, dataVal, id = "") => {
+    const el = new MockElement("button", id);
+    el.className = "seg-btn";
+    el.dataset[dataKey] = dataVal;
+    return doc.register(el);
+  };
+  mkSeg("viewMode", "2d");
+  mkSeg("viewMode", "3d");
+  mkSeg("source", "experts", "btn-source-experts");
+  mkSeg("source", "mlp", "btn-source-mlp");
+  mkSeg("source", "residual");
+  const btnLens = mkSeg("source", "logit_lens", "btn-source-lens");
+  mkSeg("source", "sae", "btn-source-sae");
+  mkSeg("moeDisplay", "current");
+  mkSeg("moeDisplay", "heatmap");
+  mkSeg("lensDisplay", "cascade");
+  mkSeg("lensDisplay", "grid");
+  mkSeg("saeDisplay", "concepts");
+  mkSeg("saeDisplay", "timeline");
+  mkSeg("topology", "index");
+  mkSeg("norm", "delta");
+  mkSeg("norm", "raw");
+  mkSeg("brushMode", "excite");
+  mkSeg("moeTab", "hot");
+  const btnTabLayer = mkSeg("moeTab", "layer");
+  mkSeg("moeTab", "neurons");
+
+  const sentMessages = [];
+  let activeWs = null;
+  class MockWebSocket {
+    static OPEN = 1;
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      activeWs = this;
+    }
+    send(msg) {
+      sentMessages.push(JSON.parse(msg));
+    }
+  }
+  globalThis.WebSocket = MockWebSocket;
+
+  const hooks = module.registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier.startsWith("/static/")) {
+        return {
+          url: pathToFileURL(path.join(STATIC_DIR, specifier.slice("/static/".length))).href,
+          shortCircuit: true,
+        };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+
+  try {
+    await import(pathToFileURL(path.join(STATIC_DIR, "app.js")).href + `?loop=${Date.now()}`);
+  } finally {
+    hooks.deregister();
+  }
+
+  const buildLoopScheduleObj = (passes) => {
+    // 8 physical layers: L0-L1 pre, L2-L5 looped x passes, L6-L7 coda
+    const visit_map = [];
+    const physical_to_visits = Array.from({ length: 8 }, () => []);
+    const pass_boundaries = [];
+    const pass_end_visits = [];
+    let v = 0;
+    for (let phys = 0; phys < 2; phys++) {
+      visit_map.push({ visit: v, physical_layer: phys, pass_idx: 0, phase: "pre", label: `L0${phys}`, rail_label: `L0${phys}` });
+      physical_to_visits[phys].push(v++);
+    }
+    for (let p = 0; p < passes; p++) {
+      pass_boundaries.push(v);
+      for (let phys = 2; phys < 6; phys++) {
+        visit_map.push({
+          visit: v,
+          physical_layer: phys,
+          pass_idx: p,
+          phase: "loop",
+          label: `L0${phys}·P${p + 1}`,
+          rail_label: `P${p + 1}·0${phys}`,
+        });
+        physical_to_visits[phys].push(v++);
+      }
+      pass_end_visits.push(v - 1);
+    }
+    pass_boundaries.push(v);
+    for (let phys = 6; phys < 8; phys++) {
+      visit_map.push({ visit: v, physical_layer: phys, pass_idx: 0, phase: "post", label: `L0${phys}`, rail_label: `L0${phys}` });
+      physical_to_visits[phys].push(v++);
+    }
+    return {
+      is_looped: true,
+      n_physical_layers: 8,
+      n_layers: v,
+      loop_start: 2,
+      loop_end: 6,
+      loop_num_passes: passes,
+      block_size: 2,
+      can_change_passes: true,
+      pass_boundaries,
+      pass_end_visits,
+      visit_map,
+      physical_to_visits,
+    };
+  };
+
+  // 1. Standard non-looped model hides all loop UI elements
+  activeWs.onmessage({
+    data: JSON.stringify({
+      type: "model_info",
+      model: {
+        model_id: "std-dense",
+        mode: "demo",
+        n_layers: 6,
+        n_heads: 4,
+        mlp_dim: 16,
+        hidden_dim: 8,
+        is_moe: false,
+        is_looped: false,
+        device: "cpu",
+      },
+    }),
+  });
+  assert.equal(doc.getElementById("panel-loop-dynamics").classList.contains("hidden"), true);
+  assert.equal(doc.getElementById("inspector-column").classList.contains("has-loop-panel"), false);
+  assert.equal(doc.getElementById("loop-passes-wrap").classList.contains("hidden"), true);
+  assert.equal(doc.getElementById("layer-rail").classList.contains("loop-rail"), false);
+
+  // 2. Switch to looped MoE model (8L x 3P = 16V, 8E Top-2)
+  const loop3 = buildLoopScheduleObj(3);
+  const makeLoopModelInfo = (passes, sched) => ({
+    model_id: "Inkling-2-Mini-Test",
+    mode: "demo_loop",
+    n_physical_layers: 8,
+    n_layers: sched.n_layers,
+    n_heads: 4,
+    mlp_dim: 16,
+    hidden_dim: 8,
+    is_moe: true,
+    n_experts: 8,
+    moe_top_k: 2,
+    moe_layers: Array.from({ length: sched.n_layers }, (_, i) => i),
+    is_looped: true,
+    has_block_attn_res: true,
+    has_message_gates: true,
+    has_logit_lens: true,
+    loop: sched,
+    device: "demo-loop",
+  });
+  activeWs.onmessage({ data: JSON.stringify({ type: "model_info", model: makeLoopModelInfo(3, loop3) }) });
+
+  assert.ok(doc.getElementById("model-badge").textContent.includes("8L × 3P (16V)"));
+  assert.equal(doc.getElementById("panel-loop-dynamics").classList.contains("hidden"), false);
+  assert.equal(doc.getElementById("inspector-column").classList.contains("has-loop-panel"), true);
+  assert.equal(doc.getElementById("loop-passes-wrap").classList.contains("hidden"), false);
+  assert.equal(doc.getElementById("layer-rail").classList.contains("loop-rail"), true);
+
+  // Verify loop-aware rail classes, labels, boundaries, and sibling hover highlight!
+  const railBars = doc.getElementById("layer-rail-track").children;
+  assert.equal(railBars.length, 16);
+  assert.equal(railBars[0].classList.contains("loop-phase-pre"), true);
+  assert.equal(railBars[2].classList.contains("loop-pass-0"), true);
+  assert.equal(railBars[2].classList.contains("loop-boundary"), true);
+  assert.equal(railBars[2].children[0].textContent, "P1·02");
+  assert.equal(railBars[6].classList.contains("loop-pass-1"), true);
+  assert.equal(railBars[6].children[0].textContent, "P2·02");
+  assert.equal(railBars[10].classList.contains("loop-pass-2"), true);
+  assert.equal(railBars[14].classList.contains("loop-phase-post"), true);
+
+  // Hovering visit 6 (L02·P2) highlights sibling visits 2, 6, 10!
+  railBars[6].dispatchEvent({ type: "mouseenter" });
+  assert.equal(railBars[2].classList.contains("loop-sibling"), true);
+  assert.equal(railBars[6].classList.contains("loop-sibling"), true);
+  assert.equal(railBars[10].classList.contains("loop-sibling"), true);
+  assert.equal(railBars[0].classList.contains("loop-sibling"), false);
+  railBars[6].dispatchEvent({ type: "mouseleave" });
+  assert.equal(railBars[2].classList.contains("loop-sibling"), false);
+
+  // 3. Stream 2 frames where expert E3 fires on visit 6 in frame 0 and on sibling visit 10 in frame 1
+  activeWs.onmessage({
+    data: JSON.stringify({
+      type: "session_start",
+      prompt_tokens: ["Loop", " test"],
+      token0_is_special: true,
+      token0_is_bos: false,
+      model: makeLoopModelInfo(3, loop3),
+    }),
+  });
+
+  const makeLoopFrame = (step, tokText, v6Exp, v10Exp) => {
+    const L = 16;
+    const neurons = new Uint8Array(L * 8).fill(140);
+    const attn = new Uint8Array(L * 4 * 2).fill(120);
+    const router = new Uint8Array(L * 8).fill(10);
+    const topk_indices = Array.from({ length: L }, (_, l) =>
+      l === 6 ? v6Exp : l === 10 ? v10Exp : [0, 1]
+    );
+    const topk_weights = Array.from({ length: L }, () => [4.5, 3.5]);
+    const meta = {
+      step,
+      is_prompt: step === 0,
+      token_index: step === 0 ? 1 : 1 + step,
+      token_id: 200 + step,
+      token_text: tokText,
+      source: "residual",
+      neuron_source: "residual",
+      norm_mode: "delta",
+      n_layers: L,
+      n_neurons: 8,
+      n_heads: 4,
+      attn_len: 2,
+      attn_offset: 0,
+      step_ms: 8.0,
+      tok_per_sec: 125.0,
+      layer_stats: Array.from({ length: L }, (_, l) => ({ layer: l, l2: 1.0, peak: 2.0, active_pct: 40.0 })),
+      top_neurons: [{ layer: 6, neuron: 1, z: 2.8, raw: 1.2 }],
+      top_logits: [
+        { id: 77, text: " return", prob: 0.91 },
+        { id: 78, text: " the", prob: 0.06 },
+      ],
+      sampled_token: { id: 77, text: " return", prob: 0.91, sample_prob: 0.91, rank: 1 },
+      moe: {
+        n_experts: 8,
+        top_k: 2,
+        moe_layers: Array.from({ length: L }, (_, i) => i),
+        scoring_func: "sigmoid",
+        routed_scaling_factor: 8.0,
+        topk_indices,
+        topk_weights,
+        layer_entropy: Array(L).fill(0.35),
+        layer_turnover: Array(L).fill(0.25),
+        mean_entropy: 0.35,
+        mean_turnover: 0.25,
+        hot_experts: [{ layer: 6, expert: 3, count: 1, pct: 50.0 }],
+      },
+      logit_lens: {
+        target_id: 77,
+        target_text: " return",
+        crystallize_layer: 9,
+        lens_mode: "block_final",
+        topk_tokens: Array.from({ length: L }, (_, l) => (l >= 9 ? [" return", " the"] : [" the", " return"])),
+        topk_ids: Array.from({ length: L }, (_, l) => (l >= 9 ? [77, 78] : [78, 77])),
+        topk_probs: Array.from({ length: L }, (_, l) => (l >= 9 ? [0.78, 0.14] : [0.48, 0.24])),
+        target_probs: Array.from({ length: L }, (_, l) => (l >= 9 ? 0.78 : 0.24)),
+        target_ranks: Array.from({ length: L }, (_, l) => (l >= 9 ? 1 : 2)),
+        entropy: Array(L).fill(0.3),
+        kl_to_final: Array(L).fill(0.4),
+      },
+      loop: {
+        num_passes: 3,
+        loop_start: 2,
+        loop_end: 6,
+        coda_lens_mode: "block_final",
+        pass_expert_turnover: [0.0, 0.5, 0.25],
+        pass_residual_cosine: [1.0, 0.76, 0.93],
+        pass_gate_open: [0.0, 0.48, 0.61],
+        pass_forget_mean: [0.0, 0.14, 0.18],
+        visit_gate_open: Array.from({ length: L }, (_, l) => (l >= 6 && l < 14 ? 0.5 : 0.0)),
+        coda_lens: [
+          { pass_idx: 0, visit: 5, mode: "block_final", top_ids: [78, 77], top_tokens: [" the", " return"], top_probs: [0.48, 0.24], target_rank: 2 },
+          { pass_idx: 1, visit: 9, mode: "block_final", top_ids: [77, 78], top_tokens: [" return", " the"], top_probs: [0.74, 0.15], target_rank: 1 },
+          { pass_idx: 2, visit: 13, mode: "block_final", top_ids: [77, 78], top_tokens: [" return", " the"], top_probs: [0.91, 0.06], target_rank: 1 },
+        ],
+      },
+    };
+    return packBinaryFrame(meta, neurons, attn, router);
+  };
+
+  activeWs.onmessage({ data: makeLoopFrame(0, " test", [3, 1], [0, 1]) });
+  activeWs.onmessage({ data: makeLoopFrame(1, " return", [0, 1], [3, 2]) });
+
+  // Verify NeuronWebGLRenderer received pass boundary uniforms
+  const gl = doc.getElementById("neuron-canvas")._gl2;
+  const lastDraw = gl._draws.at(-1);
+  assert.equal(lastDraw.uniforms.u_numPassBounds, 4);
+  assert.deepEqual(lastDraw.uniforms.u_passBounds.slice(0, 4), [2, 6, 10, 14]);
+
+  // Verify Loop Pass Dynamics rendered 3 cards with Pass 2 flip arrow & Pass 3 lock
+  const passCards = doc.getElementById("loop-passes-list").children;
+  assert.equal(passCards.length, 3);
+  assert.equal(passCards[0].querySelector(".loop-coda-flip"), null);
+  assert.ok(passCards[1].querySelector(".loop-coda-flip"), "Pass 2 should show flip indicator when Top-1 shifts");
+  assert.equal(passCards[2].querySelector(".loop-coda-tok").classList.contains("locked"), true);
+
+  // Clicking Pass 2 card solos visit 9 (L05·P2)
+  passCards[1].dispatchEvent({ type: "click" });
+  assert.equal(doc.getElementById("attn-layer-select").value, "9");
+  assert.ok(doc.getElementById("attn-scope-label").textContent.includes("L05·P2"));
+
+  // Clicking Coda Mode pill cycles block_final -> full_coda and sends WS config
+  sentMessages.length = 0;
+  doc.getElementById("btn-loop-coda-mode").dispatchEvent({ type: "click" });
+  assert.equal(doc.getElementById("coda-lens-select").value, "full_coda");
+  assert.equal(doc.getElementById("btn-loop-coda-mode").textContent, "Full Coda");
+  assert.ok(sentMessages.some((m) => m.type === "config" && m.coda_lens_mode === "full_coda"));
+
+  // Switching to Logit Lens reveals #coda-lens-select
+  btnLens.dispatchEvent({ type: "click" });
+  assert.equal(doc.getElementById("coda-lens-select").classList.contains("hidden"), false);
+
+  // Multi-visit pin scope: pin E003 on visit 6 (1/2 tok) -> toggle "All Passes" -> hits both frame 0 (v6) & frame 1 (v10) = 2/2 tok!
+  railBars[6].dispatchEvent({ type: "click" });
+  btnTabLayer.dispatchEvent({ type: "click" });
+  // Click hot expert (L02·P2·E003) by switching back to hot tab
+  doc.querySelectorAll('[data-moe-tab="hot"]')[0].dispatchEvent({ type: "click" });
+  doc.getElementById("spikes-list").children[0].dispatchEvent({ type: "click" });
+  const pinScopeBtn = doc.getElementById("btn-pin-scope");
+  assert.equal(pinScopeBtn.classList.contains("hidden"), false);
+  assert.equal(pinScopeBtn.textContent, "This Visit");
+  assert.ok(doc.getElementById("pinned-expert-label").textContent.includes("1/2 tok"));
+
+  pinScopeBtn.dispatchEvent({ type: "click" });
+  assert.equal(pinScopeBtn.textContent, "All Passes");
+  assert.ok(doc.getElementById("pinned-expert-label").textContent.includes("L02·AllP·E003"));
+  assert.ok(doc.getElementById("pinned-expert-label").textContent.includes("2/2 tok"));
+
+  // Dynamic pass-count change preserves user's custom prompt and rebuilds rail cleanly on session_start
+  const promptInput = doc.getElementById("prompt-input");
+  promptInput.value = "My custom loop prompt";
+  const passSel = doc.getElementById("loop-passes-select");
+  passSel.value = "2";
+  passSel.dispatchEvent({ type: "change" });
+  sentMessages.length = 0;
+  doc.getElementById("prompt-form").dispatchEvent({ type: "submit" });
+  const genMsg = sentMessages.find((m) => m.type === "generate");
+  assert.equal(genMsg.loop_passes, 2);
+  assert.equal(genMsg.coda_lens_mode, "full_coda");
+
+  const loop2 = buildLoopScheduleObj(2);
+  activeWs.onmessage({
+    data: JSON.stringify({
+      type: "session_start",
+      prompt_tokens: ["My", " custom"],
+      token0_is_special: true,
+      token0_is_bos: false,
+      model: makeLoopModelInfo(2, loop2),
+    }),
+  });
+  assert.equal(doc.getElementById("layer-rail-track").children.length, 12);
+  assert.equal(promptInput.value, "My custom loop prompt", "Changing loop_passes must not overwrite user prompt");
+
+  // Standalone drawLensSparkline draws dashed pass-boundary ticks when loopInfo is passed
+  const sparkOps = [];
+  const sparkCanvas = new MockElement("canvas");
+  sparkCanvas._rect = { left: 0, top: 0, width: 200, height: 48 };
+  sparkCanvas._ctx2d = createMock2DContext(sparkOps);
+  drawLensSparkline(
+    sparkCanvas,
+    { target_probs: Array(16).fill(0.5), crystallize_layer: 10 },
+    6,
+    loop3
+  );
+  const dashedStrokes = sparkOps.filter((o) => o.op === "stroke" && o.dash && o.dash.length === 2);
+  assert.ok(dashedStrokes.length >= 5, "Expected 4 loop pass ticks + 1 crystallization tick in sparkline");
+});
+

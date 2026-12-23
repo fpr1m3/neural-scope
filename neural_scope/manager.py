@@ -11,8 +11,10 @@ from typing import Any
 from neural_scope.art_engine import ART_SCENES, ArtStudioEngine
 from neural_scope.engine import (
     DemoInferenceEngine,
+    DemoLoopMoEInferenceEngine,
     DemoMoEInferenceEngine,
     PyTorchInferenceEngine,
+    build_tiny_loop_moe_model,
     build_tiny_qwen3_moe_model,
     build_tiny_qwen_model,
 )
@@ -23,12 +25,36 @@ from neural_scope.sae import (
     load_sae_from_spec,
 )
 
-VALID_MODES = frozenset({"hf", "demo", "demo_moe", "art", "tiny_test", "tiny_moe_test"})
+VALID_MODES = frozenset(
+    {"hf", "demo", "demo_moe", "demo_loop", "art", "tiny_test", "tiny_moe_test", "tiny_loop_test"}
+)
 VALID_DEVICES = frozenset({"auto", "cuda", "mps", "cpu"})
 VALID_DTYPES = frozenset({"auto", "bf16", "fp16", "fp32"})
 
 # Curated presets spanning Colab T4 (16 GB), L4 (24 GB), A100 (40/80 GB), and zero-download modes.
 MODEL_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "inkling2-mini-4bit",
+        "label": "Inkling 2 Mini (Looped MoE 4-bit)",
+        "mode": "hf",
+        "model_id": "thinkingmachines/Inkling-2-Mini",
+        "dtype": "auto",
+        "load_in_4bit": True,
+        "arch": "Loop MoE · 24L×3P (48V) · 128E Top-8",
+        "vram_gb": 14.0,
+        "tier": "L4 (24 GB) / A100 / 4090",
+    },
+    {
+        "id": "inkling2-varloop-4bit",
+        "label": "Inkling 2 Mini VarLoop (Looped MoE 4-bit)",
+        "mode": "hf",
+        "model_id": "thinkingmachines/TML-d24-varloop-research",
+        "dtype": "auto",
+        "load_in_4bit": True,
+        "arch": "VarLoop MoE · 24L×KP · 128E Top-8",
+        "vram_gb": 14.0,
+        "tier": "L4 (24 GB) / A100 / 4090",
+    },
     {
         "id": "gemma3-1b-it",
         "label": "Gemma 3 1B Instruct (Gemma Scope 2 SAE)",
@@ -107,6 +133,17 @@ MODEL_PRESETS: list[dict[str, Any]] = [
         "tier": "L4 (24 GB) / A100 / 4090",
     },
     {
+        "id": "tiny-loop-test",
+        "label": "Tiny PyTorch Loop MoE (In-Memory)",
+        "mode": "tiny_loop_test",
+        "model_id": "Inkling2Loop-Tiny-InMemory",
+        "dtype": "fp32",
+        "load_in_4bit": False,
+        "arch": "PyTorch Loop · 8L×3P (16V) · 8E Top-2",
+        "vram_gb": 0.1,
+        "tier": "Instant · Zero download",
+    },
+    {
         "id": "tiny-moe-test",
         "label": "Tiny PyTorch MoE (In-Memory)",
         "mode": "tiny_moe_test",
@@ -126,6 +163,17 @@ MODEL_PRESETS: list[dict[str, Any]] = [
         "load_in_4bit": False,
         "arch": "PyTorch · 6L × 384N",
         "vram_gb": 0.1,
+        "tier": "Instant · Zero download",
+    },
+    {
+        "id": "demo-loop",
+        "label": "Demo Loop MoE (Sim Inkling 2 Mini)",
+        "mode": "demo_loop",
+        "model_id": "Inkling-2-Mini (Demo Loop MoE)",
+        "dtype": "auto",
+        "load_in_4bit": False,
+        "arch": "Sim Loop · 24L×3P (48V) · 128E Top-8",
+        "vram_gb": 0.0,
         "tier": "Instant · Zero download",
     },
     {
@@ -228,10 +276,21 @@ def build_engine(spec: EngineSpec) -> Any:
     """Instantiate an inference engine from a validated EngineSpec."""
     if spec.mode == "art":
         return ArtStudioEngine(default_scene=spec.art_scene)
+    if spec.mode == "demo_loop":
+        return DemoLoopMoEInferenceEngine()
     if spec.mode == "demo_moe":
         return DemoMoEInferenceEngine()
     if spec.mode == "demo":
         return DemoInferenceEngine()
+    if spec.mode == "tiny_loop_test":
+        model, tok = build_tiny_loop_moe_model()
+        return PyTorchInferenceEngine(
+            model_id="Inkling2Loop-Tiny-InMemory",
+            device=spec.device,
+            dtype="fp32",
+            model=model,
+            tokenizer=tok,
+        )
     if spec.mode == "tiny_moe_test":
         model, tok = build_tiny_qwen3_moe_model()
         return PyTorchInferenceEngine(
@@ -633,7 +692,7 @@ class EngineManager:
             mode = str(info.get("mode", ""))
 
             try:
-                if mode in ("demo", "demo-moe"):
+                if mode in ("demo", "demo-moe", "demo-loop"):
                     eff_layer = spec.layer if spec.layer >= 0 else max(0, n_layers // 2)
                     sae_obj: Any = DemoSAEAnalyzer(layer=min(eff_layer, max(0, n_layers - 1)))
                 else:

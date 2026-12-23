@@ -98,6 +98,7 @@ export class LogitLensRenderer {
     this.displayMode = "cascade"; // "cascade" | "grid"
     this.colorMetric = "prob";    // "prob" | "entropy" | "kl"
     this.selectedLayer = -1;
+    this.loopInfo = null;
 
     this.frames = [];
     this.viewIndex = -1;
@@ -476,7 +477,11 @@ export class LogitLensRenderer {
       ctx.stroke();
 
       // Badge label
-      const badgeTxt = `★ L${String(cLayer).padStart(2, "0")} LOCK`;
+      const lockLbl =
+        this.loopInfo && this.loopInfo.visit_map && this.loopInfo.visit_map[cLayer]
+          ? this.loopInfo.visit_map[cLayer].label
+          : `L${String(cLayer).padStart(2, "0")}`;
+      const badgeTxt = `★ ${lockLbl} LOCK`;
       ctx.font = '700 9.5px ui-monospace, "JetBrains Mono", Menlo, monospace';
       const bw = ctx.measureText(badgeTxt).width + 10;
       const bx = rightX + rightW - bw - 4;
@@ -490,6 +495,29 @@ export class LogitLensRenderer {
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       ctx.fillText(badgeTxt, bx + 5, by + 7.5);
+    }
+
+    // Loop pass boundary dividers across cascade + depth curves
+    const loopBounds =
+      this.loopInfo && Array.isArray(this.loopInfo.pass_boundaries)
+        ? this.loopInfo.pass_boundaries
+        : [];
+    if (loopBounds.length > 0) {
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = "rgba(148, 186, 240, 0.52)";
+      ctx.lineWidth = 1.0;
+      for (const b of loopBounds) {
+        if (b <= 0 || b >= L) continue;
+        const frac = b / L;
+        if (frac < startFrac || frac > endFrac) continue;
+        const by = padTop + ((frac - startFrac) / (endFrac - startFrac)) * plotH;
+        ctx.beginPath();
+        ctx.moveTo(padLeft, by);
+        ctx.lineTo(rightX + rightW, by);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     // Selected or hovered layer crosshair on curves
@@ -519,7 +547,11 @@ export class LogitLensRenderer {
         const toks = lens.topk_tokens[hl] || [];
         const probs = lens.topk_probs[hl] || [];
         const parts = toks.slice(0, 4).map((t, idx) => `#${idx + 1} ${formatLensToken(t)} ${(probs[idx] * 100).toFixed(0)}%`);
-        const loupeTxt = `L${String(hl).padStart(2, "0")}  ${parts.join("  ·  ")}`;
+        const hlLabel =
+          this.loopInfo && this.loopInfo.visit_map && this.loopInfo.visit_map[hl]
+            ? this.loopInfo.visit_map[hl].label
+            : `L${String(hl).padStart(2, "0")}`;
+        const loupeTxt = `${hlLabel}  ${parts.join("  ·  ")}`;
         ctx.font = '600 10px ui-monospace, "JetBrains Mono", Menlo, monospace';
         const lw = Math.min(plotW - 12, ctx.measureText(loupeTxt).width + 16);
         const ly = clamp(layerY(hl) - 24, padTop + 4, padTop + plotH - 22);
@@ -673,6 +705,27 @@ export class LogitLensRenderer {
           "center"
         );
       }
+    }
+
+    // Loop pass boundary dividers across grid
+    const gridLoopBounds =
+      this.loopInfo && Array.isArray(this.loopInfo.pass_boundaries)
+        ? this.loopInfo.pass_boundaries
+        : [];
+    if (gridLoopBounds.length > 0) {
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = "rgba(148, 186, 240, 0.56)";
+      ctx.lineWidth = 1.0;
+      for (const b of gridLoopBounds) {
+        if (b <= 0 || b >= L) continue;
+        const by = padTop + b * cellH;
+        ctx.beginPath();
+        ctx.moveTo(padLeft, by);
+        ctx.lineTo(padLeft + plotW, by);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     // Highlight selected layer band across grid
@@ -864,7 +917,7 @@ export class LogitLensRenderer {
 /**
  * Draw compact ambient Target Probability trajectory sparkline inside NEXT-TOKEN PROBS.
  */
-export function drawLensSparkline(canvas, lens, selectedLayer = -1) {
+export function drawLensSparkline(canvas, lens, selectedLayer = -1, loopInfo = null) {
   if (!canvas) return;
   const rect = canvas.getBoundingClientRect();
   if (rect.width < 10 || rect.height < 10) return;
@@ -908,6 +961,24 @@ export function drawLensSparkline(canvas, lens, selectedLayer = -1) {
 
   const xOf = (l) => padX + (L <= 1 ? pw : (l / (L - 1)) * pw);
   const yOf = (p) => padY + (1.0 - clamp(p, 0, 1)) * ph;
+
+  // Optional loop pass boundary ticks
+  const bounds = loopInfo && Array.isArray(loopInfo.pass_boundaries) ? loopInfo.pass_boundaries : [];
+  if (bounds.length > 0) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(148, 186, 240, 0.45)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([2, 2]);
+    for (const b of bounds) {
+      if (b <= 0 || b >= L) continue;
+      const bx = xOf(b);
+      ctx.beginPath();
+      ctx.moveTo(bx, padY);
+      ctx.lineTo(bx, padY + ph);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
 
   // Area fill
   ctx.beginPath();

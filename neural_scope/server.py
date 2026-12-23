@@ -452,10 +452,24 @@ def create_app(
                     )
                     raw_norm = msg.get("norm_mode", "delta")
                     valid_norm = raw_norm if raw_norm in ("delta", "raw") else "delta"
+                    raw_coda = msg.get("coda_lens_mode", "block_final")
+                    valid_coda = (
+                        raw_coda
+                        if raw_coda in ("block_final", "full_coda", "raw")
+                        else "block_final"
+                    )
+                    raw_loop_passes = msg.get("loop_passes")
+                    loop_passes: int | None = None
+                    if raw_loop_passes is not None:
+                        try:
+                            loop_passes = max(1, min(8, int(raw_loop_passes)))
+                        except (TypeError, ValueError):
+                            loop_passes = None
                     controls = LiveControls(
                         source=valid_source,
                         norm_mode=valid_norm,
                         logit_lens=bool(msg.get("logit_lens", True)),
+                        coda_lens_mode=valid_coda,
                         max_tps=max(0.0, float(msg.get("max_tps", 0.0))),
                         steering=steering,
                         sae_steering=sae_steering,
@@ -472,6 +486,8 @@ def create_app(
                         source=controls.source,
                         norm_mode=controls.norm_mode,
                         logit_lens=controls.logit_lens,
+                        coda_lens_mode=controls.coda_lens_mode,
+                        loop_passes=loop_passes,
                         max_tps=controls.max_tps,
                     )
                     gen_task = asyncio.create_task(_run_generation(cfg))
@@ -501,6 +517,8 @@ def create_app(
                         controls.norm_mode = msg["norm_mode"]
                     if "logit_lens" in msg:
                         controls.logit_lens = bool(msg["logit_lens"])
+                    if "coda_lens_mode" in msg and msg["coda_lens_mode"] in ("block_final", "full_coda", "raw"):
+                        controls.coda_lens_mode = msg["coda_lens_mode"]
                     if "max_tps" in msg:
                         controls.max_tps = max(0.0, float(msg["max_tps"]))
 

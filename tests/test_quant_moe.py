@@ -242,3 +242,41 @@ def test_nf4_fused_moe_legacy_per_expert_safetensors_checkpoint(tmp_path):
         logits_legacy = q_legacy(input_ids=inp).logits
     assert torch.isfinite(logits_legacy).all()
     assert torch.equal(logits_fused, logits_legacy)
+
+
+def test_nf4_experts_3d_inkling2_softcapped_swiglu_fidelity():
+    """Verify NF4Experts3D supports 2-arg Inkling2LoopSoftcappedSwiGLU(gate, up) with high fidelity."""
+    from neural_scope.engine import build_tiny_loop_moe_model
+
+    loop_model, _ = build_tiny_loop_moe_model(
+        n_physical_layers=6,
+        block_size=2,
+        loop_start=2,
+        loop_end=4,
+        loop_num_passes=2,
+        n_experts=8,
+        top_k=2,
+        hidden_size=128,
+    )
+    loop_model = loop_model.to(torch.bfloat16).eval()
+    orig_exp = loop_model.model.layers[0].mlp.experts
+    with torch.no_grad():
+        orig_exp.gate_up_proj.normal_(mean=0.0, std=0.08)
+        orig_exp.down_proj.normal_(mean=0.0, std=0.08)
+
+    nf4_exp = NF4Experts3D.from_fused_experts(orig_exp, _bnb_4bit_cfg())
+    assert nf4_exp._two_arg_act is True
+    assert nf4_exp._accumulate_fp32 is True
+    nf4_exp.gate_up_proj = nf4_exp.quantize_expert_param("gate_up_proj", orig_exp.gate_up_proj)
+    nf4_exp.down_proj = nf4_exp.quantize_expert_param("down_proj", orig_exp.down_proj)
+
+    torch.manual_seed(11)
+    x = torch.randn(6, 128, dtype=torch.bfloat16)
+    idx = torch.tensor([[0, 3], [1, 2], [4, 7], [2, 5], [0, 6], [3, 7]])
+    w = torch.tensor([[4.8, 3.2]] * 6, dtype=torch.bfloat16)  # scaled route_scale=8.0
+    with torch.inference_mode():
+        y_ref = orig_exp(x, idx, w).float()
+        y_nf4 = nf4_exp(x, idx, w).float()
+    cos_sim = F.cosine_similarity(y_ref.reshape(-1), y_nf4.reshape(-1), dim=0).item()
+    assert cos_sim > 0.96, f"NF4Experts3D Inkling2Loop fidelity too low: cos={cos_sim:.4f}"
+

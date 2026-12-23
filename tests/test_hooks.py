@@ -716,3 +716,282 @@ def test_moe_router_variants_sigmoid_grouped_and_unflagged_renorm():
     jb_hooks = TransformerHookBank(jamba)
     assert jb_hooks.norm_topk_prob is False
     jb_hooks.remove()
+
+
+def test_inkling2_loop_hooks_coda_lens_cache_isolation_and_pass_steering():
+    """Verify real Inkling2LoopForCausalLM visit unrolling, message gates, Block-Final/Full Coda Lens
+    cache isolation & numerical exactness, dynamic loop_passes, and pass-specific causal steering."""
+    import asyncio
+    import torch
+
+    from neural_scope.engine import (
+        GenerationConfig,
+        LiveControls,
+        PyTorchInferenceEngine,
+        SteeringManager,
+        build_tiny_loop_moe_model,
+    )
+    from neural_scope.protocol import ActivationFrame
+
+    model, tok = build_tiny_loop_moe_model(
+        n_physical_layers=8,
+        block_size=2,
+        loop_start=2,
+        loop_end=6,
+        loop_num_passes=3,
+        n_experts=8,
+        top_k=2,
+        hidden_size=64,
+    )
+    engine = PyTorchInferenceEngine(
+        model_id="tiny-inkling2-loop-test",
+        device="cpu",
+        dtype="fp32",
+        model=model,
+        tokenizer=tok,
+    )
+
+    info = engine.info()
+    assert info["is_looped"] is True
+    assert info["n_physical_layers"] == 8
+    assert info["n_layers"] == 16
+    assert info["is_moe"] is True
+    assert info["n_experts"] == 8
+    assert info["moe_top_k"] == 2
+    assert info["has_block_attn_res"] is True
+    assert info["has_message_gates"] is True
+    assert info["loop"]["pass_boundaries"] == [2, 6, 10, 14]
+    assert info["loop"]["pass_end_visits"] == [5, 9, 13]
+    assert info["loop"]["can_change_passes"] is True
+
+    # 1. Verify Full Coda Lens replay matches final logits AND leaves DynamicCache bit-for-bit untouched
+    input_ids = torch.tensor([[1, 65, 66, 67, 68]], dtype=torch.long)
+    next_tok = torch.tensor([[69]], dtype=torch.long)
+    hooks = engine.hooks
+
+    # Baseline run without Full Coda replay
+    with torch.inference_mode():
+        hooks.clear_step()
+        hooks.set_coda_capture(False)
+        out_base_pre = model(input_ids=input_ids, use_cache=True, return_dict=True)
+        cache_base = getattr(out_base_pre, "cache", None) or out_base_pre.past_key_values
+        _ = hooks.collect(
+            source="residual",
+            norm_mode="delta",
+            logit_lens=True,
+            final_logits=out_base_pre.logits[0, -1, :],
+            coda_lens_mode="block_final",
+        )
+        hooks.clear_step()
+        out_base_dec = model(input_ids=next_tok, cache=cache_base, use_cache=True, return_dict=True)
+        base_dec_logits = out_base_dec.logits[0, -1, :].clone()
+        base_col = hooks.collect(
+            source="residual",
+            norm_mode="delta",
+            logit_lens=True,
+            final_logits=base_dec_logits,
+            coda_lens_mode="block_final",
+        )
+
+    # Full Coda replay run on the exact same inputs
+    with torch.inference_mode():
+        hooks.clear_step()
+        hooks.set_coda_capture(True)
+        out_coda_pre = model(input_ids=input_ids, use_cache=True, return_dict=True)
+        cache_coda = getattr(out_coda_pre, "cache", None) or out_coda_pre.past_key_values
+        pre_coda_col = hooks.collect(
+            source="residual",
+            norm_mode="delta",
+            logit_lens=True,
+            final_logits=out_coda_pre.logits[0, -1, :],
+            coda_lens_mode="full_coda",
+        )
+        hooks.clear_step()
+        out_coda_dec = model(input_ids=next_tok, cache=cache_coda, use_cache=True, return_dict=True)
+        coda_dec_logits = out_coda_dec.logits[0, -1, :].clone()
+        dec_coda_col = hooks.collect(
+            source="residual",
+            norm_mode="delta",
+            logit_lens=True,
+            final_logits=coda_dec_logits,
+            coda_lens_mode="full_coda",
+        )
+        hooks.set_coda_capture(False)
+
+    # Live decode logits after Full Coda replay on prefill must be bit-for-bit identical (zero cache mutation!)
+    assert torch.allclose(base_dec_logits, coda_dec_logits, atol=1e-6), (
+        f"Full Coda replay mutated live cache! max diff={(base_dec_logits - coda_dec_logits).abs().max().item()}"
+    )
+    # Inspect loop telemetry
+    loop_meta = dec_coda_col.loop
+    assert loop_meta is not None
+    assert loop_meta["num_passes"] == 3
+    assert loop_meta["coda_lens_mode"] == "full_coda"
+    assert loop_meta["pass_gate_open"][0] == 0.0
+    assert loop_meta["pass_gate_open"][1] > 0.0
+    assert loop_meta["pass_gate_open"][2] > 0.0
+    assert len(loop_meta["coda_lens"]) == 3
+    assert pre_coda_col.loop is not None and pre_coda_col.loop["coda_lens_mode"] == "full_coda"
+    # Pass 3 (final pass) Full Coda replay must match final model logits!
+    ref_probs = torch.softmax(coda_dec_logits.float(), dim=-1)
+    ref_tp, ref_ti = torch.topk(ref_probs, k=5)
+    p3_coda = loop_meta["coda_lens"][2]
+    assert p3_coda["mode"] == "full_coda"
+    assert p3_coda["top_ids"][0] == int(ref_ti[0].item())
+    assert abs(p3_coda["top_probs"][0] - float(ref_tp[0].item())) < 1e-3
+    assert base_col.loop is not None and base_col.loop["coda_lens_mode"] == "block_final"
+
+    # 2. Pass-specific causal steering: steer ONLY visit v=7 (L03·P2, Pass 2) -> Pass 1 stays untouched!
+    hooks.clear_step()
+    hooks.set_steering(None)
+    with torch.inference_mode():
+        _ = model(input_ids=input_ids, use_cache=False, return_dict=True)
+        unsteered_res = [t.clone() for t in hooks._res_buf]
+
+    steer_mgr = SteeringManager()
+    steer_mgr.paint(
+        "residual",
+        [{"layer": 7, "neuron": n, "mode": "excite", "strength": 6.0} for n in range(16)],
+    )
+    hooks.clear_step()
+    hooks.set_steering(steer_mgr.snapshot())
+    with torch.inference_mode():
+        _ = model(input_ids=input_ids, use_cache=False, return_dict=True)
+        steered_res = [t.clone() for t in hooks._res_buf]
+    hooks.set_steering(None)
+
+    # Visits 0..6 (including Pass 1 sibling v=3 for physical layer 3!) must be bit-for-bit identical
+    for v in range(7):
+        assert torch.equal(unsteered_res[v], steered_res[v]), f"Visit {v} should be unaffected by steering v=7"
+    # Visit 7 (L03·P2) and downstream Pass 3 sibling v=11 (L03·P3) must change!
+    assert not torch.allclose(unsteered_res[7], steered_res[7]), "Visit 7 must be altered by steering"
+    assert not torch.allclose(unsteered_res[11], steered_res[11]), "Causal ripple should propagate into Pass 3"
+
+    # 3. End-to-end streaming + dynamic loop_passes switching (3P -> 2P -> 1P)
+    async def _stream(passes: int | None, coda_mode: str):
+        cfg = GenerationConfig(
+            prompt="Loop test",
+            max_new_tokens=2,
+            source="experts",
+            logit_lens=True,
+            coda_lens_mode=coda_mode,
+            loop_passes=passes,
+        )
+        controls = LiveControls(source="experts", logit_lens=True, coda_lens_mode=coda_mode)
+        return [ev async for ev in engine.stream_generate(cfg, controls)]
+
+    ev3 = asyncio.run(_stream(3, "block_final"))
+    frames3 = [e for e in ev3 if isinstance(e, ActivationFrame)]
+    assert len(frames3) >= 2
+    assert frames3[-1].neurons_u8.shape == (16, 64)
+    assert frames3[-1].router_u8 is not None and frames3[-1].router_u8.shape == (16, 8)
+    assert frames3[-1].attention_u8.shape[:2] == (16, 4)
+    assert len(frames3[-1].meta["logit_lens"]["topk_tokens"]) == 16
+
+    ev2 = asyncio.run(_stream(2, "full_coda"))
+    start2 = next(e for e in ev2 if isinstance(e, dict) and e.get("type") == "session_start")
+    frames2 = [e for e in ev2 if isinstance(e, ActivationFrame)]
+    assert start2["model"]["n_layers"] == 12
+    assert start2["model"]["loop"]["loop_num_passes"] == 2
+    assert frames2[-1].neurons_u8.shape == (12, 64)
+    assert frames2[-1].router_u8 is not None and frames2[-1].router_u8.shape == (12, 8)
+    assert len(frames2[-1].meta["loop"]["coda_lens"]) == 2
+
+    info1 = engine.set_loop_passes(1)
+    assert info1["is_looped"] is True
+    assert info1["n_layers"] == 8
+    assert info1["loop"]["loop_num_passes"] == 1
+
+
+def test_inkling2_loop_multimodal_wrapper_detection():
+    """Verify multimodal Inkling2LoopForConditionalGeneration (model.model.language_model.layers)
+    unwraps text_config, final_norm, final_input, and streams visit-aligned activations cleanly."""
+    import asyncio
+    import torch
+    from transformers.models.inkling2_loop import (
+        Inkling2LoopConfig,
+        Inkling2LoopForConditionalGeneration,
+        Inkling2LoopTextConfig,
+    )
+
+    from neural_scope.engine import (
+        GenerationConfig,
+        LiveControls,
+        PyTorchInferenceEngine,
+        _ByteTokenizer,
+    )
+    from neural_scope.hooks import find_final_input, find_final_norm, find_transformer_layers
+    from neural_scope.protocol import ActivationFrame
+
+    text_cfg = Inkling2LoopTextConfig(
+        vocab_size=256,
+        unpadded_vocab_size=256,
+        hidden_size=48,
+        num_hidden_layers=6,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=12,
+        swa_num_attention_heads=4,
+        swa_num_key_value_heads=2,
+        swa_head_dim=12,
+        sliding_window_size=32,
+        d_rel=4,
+        rel_extent=32,
+        layer_types=["hybrid_sliding", "hybrid"] * 3,
+        max_position_embeddings=256,
+        moe_intermediate_size=24,
+        n_routed_experts=6,
+        num_experts_per_tok=2,
+        route_scale=8.0,
+        n_layers_per_attn_res_block=2,
+        loop_layer_index_start=2,
+        loop_layer_index_end=4,
+        loop_num_passes=2,
+        loop_gate_rank=8,
+    )
+    vision_cfg = {
+        "model_type": "inkling2_vision",
+        "hidden_size": 32,
+        "intermediate_size": 64,
+        "projection_hidden_dim": 64,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 2,
+        "text_hidden_size": 48,
+    }
+    cfg = Inkling2LoopConfig(text_config=text_cfg, vision_config=vision_cfg, image_token_id=255)
+    cfg.text_config._attn_implementation = "eager"
+    cfg._attn_implementation = "eager"
+    torch.manual_seed(9)
+    mm_model = Inkling2LoopForConditionalGeneration(cfg).eval()
+
+    layers = find_transformer_layers(mm_model)
+    assert len(layers) == 6
+    assert find_final_norm(mm_model) is mm_model.model.language_model.norm
+    assert find_final_input(mm_model) is mm_model.model.language_model.final_input
+
+    engine = PyTorchInferenceEngine(
+        model_id="tiny-inkling2-mm-test",
+        device="cpu",
+        dtype="fp32",
+        model=mm_model,
+        tokenizer=_ByteTokenizer(),
+    )
+    info = engine.info()
+    assert info["is_looped"] is True
+    assert info["n_physical_layers"] == 6
+    assert info["n_layers"] == 8  # 2 pre + 2*2 loop + 2 post
+    assert info["is_moe"] is True
+    assert info["n_experts"] == 6
+
+    async def _run():
+        cfg_gen = GenerationConfig(prompt="MM loop", max_new_tokens=2, source="experts")
+        controls = LiveControls(source="experts", logit_lens=True, coda_lens_mode="block_final")
+        return [ev async for ev in engine.stream_generate(cfg_gen, controls)]
+
+    events = asyncio.run(_run())
+    frames = [e for e in events if isinstance(e, ActivationFrame)]
+    assert len(frames) >= 2
+    assert frames[-1].neurons_u8.shape == (8, 48)
+    assert frames[-1].router_u8 is not None and frames[-1].router_u8.shape == (8, 6)
+    assert frames[-1].meta["loop"]["num_passes"] == 2
+

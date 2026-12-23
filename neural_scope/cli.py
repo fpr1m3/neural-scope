@@ -52,6 +52,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run simulated Qwen3-30B-A3B MoE (48L x 128E Top-8 x 32H) stream with zero model download",
     )
     p.add_argument(
+        "--demo-loop",
+        action="store_true",
+        help="Run simulated Inkling-2-Mini Looped MoE (24L x 3P = 48V x 128E Top-8) stream with zero download",
+    )
+    p.add_argument(
         "--art",
         action="store_true",
         help="Launch the 3D Volumetric Hologram & 3D MoE Particle Constellation Art Studio (zero model download)",
@@ -71,6 +76,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--tiny-moe-test",
         action="store_true",
         help="Run a tiny in-memory PyTorch Qwen3MoeForCausalLM (6L x 16E Top-4) for fast MoE verification",
+    )
+    p.add_argument(
+        "--tiny-loop-test",
+        action="store_true",
+        help="Run a tiny in-memory PyTorch Inkling2LoopForCausalLM (8L x 3P = 16V x 8E Top-2) for loop verification",
     )
     p.add_argument(
         "--proxy",
@@ -143,6 +153,12 @@ def main(argv: list[str] | None = None) -> int:
             f"(32L x 128x64 3D Volumetric Hologram + 128E MoE Constellations, scene={args.art_scene})"
         )
         spec = EngineSpec(mode="art", art_scene=args.art_scene)
+    elif args.demo_loop:
+        print(
+            "[neural-scope] Starting in DEMO LOOP MoE mode "
+            "(simulated Inkling-2-Mini: 24L x 3P = 48V x 128E Top-8 x 24H)"
+        )
+        spec = EngineSpec(mode="demo_loop")
     elif args.demo_moe:
         print(
             "[neural-scope] Starting in DEMO MoE mode "
@@ -152,6 +168,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.demo:
         print("[neural-scope] Starting in DEMO mode (simulated Qwen3-4B: 36L x 9,728N x 32H)")
         spec = EngineSpec(mode="demo")
+    elif args.tiny_loop_test:
+        print("[neural-scope] Starting with in-memory tiny PyTorch Inkling2LoopForCausalLM (8L x 3P = 16V x 8E Top-2)")
+        spec = EngineSpec(mode="tiny_loop_test", device=args.device, dtype="fp32")
     elif args.tiny_moe_test:
         print("[neural-scope] Starting with in-memory tiny PyTorch Qwen3MoeForCausalLM (6L x 16E Top-4)")
         spec = EngineSpec(mode="tiny_moe_test", device=args.device, dtype="fp32")

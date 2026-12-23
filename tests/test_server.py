@@ -202,3 +202,86 @@ def test_ws_generate_forwards_repetition_penalty_and_validates_controls():
     assert controls.source == "mlp"
     assert cfg.norm_mode == "delta"
     assert controls.norm_mode == "delta"
+
+
+def test_http_and_ws_demo_loop_stream_and_pass_switch():
+    """Verify DemoLoopMoEInferenceEngine WS streaming, Coda Lens modes, dynamic pass switching, and presets."""
+    from neural_scope.engine import DemoLoopMoEInferenceEngine
+    from neural_scope.manager import MODEL_PRESETS
+
+    preset_ids = {p["id"] for p in MODEL_PRESETS}
+    assert "demo-loop" in preset_ids
+    assert "inkling2-mini-4bit" in preset_ids
+    assert "inkling2-varloop-4bit" in preset_ids
+
+    engine = DemoLoopMoEInferenceEngine(
+        n_physical_layers=24,
+        loop_start=6,
+        loop_end=18,
+        loop_num_passes=3,
+        n_experts=128,
+        top_k=8,
+        hidden_dim=128,
+        n_heads=8,
+    )
+    app = create_app(engine)
+    client = TestClient(app)
+
+    info = client.get("/api/info").json()
+    assert info["is_looped"] is True
+    assert info["n_physical_layers"] == 24
+    assert info["n_layers"] == 48
+    assert info["loop"]["loop_num_passes"] == 3
+    assert info["loop"]["pass_boundaries"] == [6, 18, 30, 42]
+    assert info["loop"]["can_change_passes"] is True
+
+    with client.websocket_connect("/ws") as ws:
+        hello = json.loads(ws.receive_text())
+        assert hello["type"] == "model_info"
+        assert hello["model"]["is_looped"] is True
+
+        # Request 2 passes with full_coda mode dynamically over WS
+        ws.send_text(
+            json.dumps(
+                {
+                    "type": "generate",
+                    "prompt": "Trace looped message gates in Python",
+                    "max_new_tokens": 4,
+                    "source": "experts",
+                    "norm_mode": "delta",
+                    "logit_lens": True,
+                    "coda_lens_mode": "full_coda",
+                    "loop_passes": 2,
+                    "max_tps": 1000,
+                }
+            )
+        )
+        start = json.loads(ws.receive_text())
+        assert start["type"] == "session_start"
+        assert start["model"]["n_layers"] == 36
+        assert start["model"]["loop"]["loop_num_passes"] == 2
+
+        frames = []
+        while True:
+            msg = ws.receive()
+            if "bytes" in msg and msg["bytes"] is not None:
+                frames.append(unpack_frame(msg["bytes"]))
+            elif "text" in msg and msg["text"] is not None:
+                payload = json.loads(msg["text"])
+                if payload["type"] == "session_end":
+                    break
+
+        assert len(frames) == 5  # 1 prefill + 4 generated tokens
+        last = frames[-1]
+        assert last.neurons_u8.shape == (36, 128)
+        assert last.router_u8 is not None and last.router_u8.shape == (36, 128)
+        assert last.attention_u8.shape[:2] == (36, 8)
+        assert last.meta["moe"]["scoring_func"] == "sigmoid"
+        assert last.meta["moe"]["routed_scaling_factor"] == 8.0
+        loop_meta = last.meta["loop"]
+        assert loop_meta["num_passes"] == 2
+        assert loop_meta["coda_lens_mode"] == "full_coda"
+        assert len(loop_meta["coda_lens"]) == 2
+        assert loop_meta["pass_gate_open"][0] == 0.0
+        assert loop_meta["pass_gate_open"][1] > 0.0
+

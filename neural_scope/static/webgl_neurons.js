@@ -129,6 +129,8 @@ uniform float u_selectedLayer;
 uniform float u_highlightLayer;
 uniform float u_highlightNeuron;
 uniform vec2 u_viewport;
+uniform float u_passBounds[8];
+uniform int u_numPassBounds;
 
 in vec2 v_uv;
 out vec4 fragColor;
@@ -217,6 +219,20 @@ void main() {
   float rowPx = u_viewport.y / max(1.0, u_nLayers);
   if (rowPx > 6.0 && (layerFrac < 0.045 || layerFrac > 0.955)) {
     col *= 0.62;
+  }
+
+  // Dashed horizontal pass boundary markers for looped models
+  if (u_numPassBounds > 0 && layerFrac < max(0.14, 1.35 / max(1.0, rowPx))) {
+    for (int i = 0; i < 8; i++) {
+      if (i >= u_numPassBounds) break;
+      if (abs(layerIdx - u_passBounds[i]) < 0.5) {
+        float dash = mod(floor(gl_FragCoord.x / 6.0), 2.0);
+        if (dash < 0.5) {
+          col = mix(col, vec3(0.58, 0.74, 0.95), 0.65);
+        }
+        break;
+      }
+    }
   }
 
   // Subtle highlight tint on selected layer
@@ -313,6 +329,8 @@ uniform float u_threshold;
 uniform float u_trail;
 uniform int u_colormap;
 uniform float u_selectedLayer;
+uniform float u_passBounds[8];
+uniform int u_numPassBounds;
 
 in vec2 v_uv;
 in float v_layerIdx;
@@ -356,15 +374,29 @@ void main() {
     }
   }
 
-  // Glass border around each slab
+  // Glass border around each slab (with subtle pass-boundary accent for looped models)
   float edge = min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y));
   bool isSel = (u_selectedLayer >= 0.0 && abs(v_layerIdx - u_selectedLayer) < 0.5);
-  float border = 1.0 - smoothstep(0.0, isSel ? 0.028 : 0.014, edge);
+  bool isPassBound = false;
+  if (u_numPassBounds > 0) {
+    for (int i = 0; i < 8; i++) {
+      if (i >= u_numPassBounds) break;
+      if (abs(v_layerIdx - u_passBounds[i]) < 0.5) {
+        isPassBound = true;
+        break;
+      }
+    }
+  }
+  float border = 1.0 - smoothstep(0.0, isSel ? 0.028 : (isPassBound ? 0.020 : 0.014), edge);
 
   float alpha = clamp(0.11 + abs(signedVal) * 0.85 + steerBoost, 0.08, 0.96);
   if (isSel) {
     col = mix(col, vec3(0.32, 0.90, 1.0), border * 0.9);
     alpha = max(alpha, 0.34 + border * 0.6);
+  } else if (isPassBound) {
+    col = mix(col, vec3(0.56, 0.76, 0.98), border * 0.78);
+    alpha = max(alpha, 0.16 + border * 0.36);
+    if (u_selectedLayer >= 0.0) alpha *= 0.55;
   } else {
     col = mix(col, vec3(0.20, 0.28, 0.40), border * 0.55);
     if (u_selectedLayer >= 0.0) alpha *= 0.45;
@@ -447,6 +479,7 @@ export class NeuronWebGLRenderer {
     this.selectedLayer = -1;
     this.highlightLayer = -1;
     this.highlightNeuron = -1;
+    this.loopBoundaries = [];
 
     this._dragging = false;
     this._dragMoved = false;
@@ -849,6 +882,13 @@ export class NeuronWebGLRenderer {
         ? this.canonicalToDisplay(this.highlightLayer, this.highlightNeuron)
         : -1;
 
+    const passBoundsArr = new Float32Array(8);
+    const rawBounds = Array.isArray(this.loopBoundaries) ? this.loopBoundaries : [];
+    const numPassBounds = Math.min(8, rawBounds.length);
+    for (let i = 0; i < numPassBounds; i++) {
+      passBoundsArr[i] = Number(rawBounds[i]);
+    }
+
     if (this.mode === "2d") {
       gl.disable(gl.DEPTH_TEST);
       gl.disable(gl.BLEND);
@@ -872,6 +912,12 @@ export class NeuronWebGLRenderer {
         highlightDisplay >= 0 ? highlightDisplay / this.downsampleFactor : -1.0
       );
       gl.uniform2f(gl.getUniformLocation(this.prog2d, "u_viewport"), this.canvas.width, this.canvas.height);
+      if (typeof gl.uniform1i === "function") {
+        gl.uniform1i(gl.getUniformLocation(this.prog2d, "u_numPassBounds"), numPassBounds);
+      }
+      if (numPassBounds > 0 && typeof gl.uniform1fv === "function") {
+        gl.uniform1fv(gl.getUniformLocation(this.prog2d, "u_passBounds"), passBoundsArr);
+      }
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     } else {
       gl.disable(gl.DEPTH_TEST);
@@ -895,6 +941,12 @@ export class NeuronWebGLRenderer {
       gl.uniform1f(gl.getUniformLocation(this.prog3d, "u_trail"), effectiveTrail);
       gl.uniform1i(gl.getUniformLocation(this.prog3d, "u_colormap"), cmapId);
       gl.uniform1f(gl.getUniformLocation(this.prog3d, "u_selectedLayer"), this.selectedLayer);
+      if (typeof gl.uniform1i === "function") {
+        gl.uniform1i(gl.getUniformLocation(this.prog3d, "u_numPassBounds"), numPassBounds);
+      }
+      if (numPassBounds > 0 && typeof gl.uniform1fv === "function") {
+        gl.uniform1fv(gl.getUniformLocation(this.prog3d, "u_passBounds"), passBoundsArr);
+      }
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.nLayers);
     }
   }
@@ -933,6 +985,22 @@ export class NeuronWebGLRenderer {
       }
     }
     ctx.putImageData(img, 0, 0);
+
+    if (Array.isArray(this.loopBoundaries) && this.loopBoundaries.length > 0 && this.nLayers > 0) {
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = "rgba(148, 186, 240, 0.6)";
+      ctx.lineWidth = 1;
+      for (const b of this.loopBoundaries) {
+        if (b <= 0 || b >= this.nLayers) continue;
+        const by = (b / this.nLayers) * h;
+        ctx.beginPath();
+        ctx.moveTo(0, by);
+        ctx.lineTo(w, by);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
   }
 
   /**

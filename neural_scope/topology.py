@@ -220,11 +220,13 @@ def compute_model_weight_topology(
 
     eff_source = "mlp" if source == "mlp" else "residual"
     n_layers = int(hook_bank.n_layers)
+    n_phys = len(hook_bank.layers)
+    loop_schedule = getattr(hook_bank, "loop_schedule", None)
 
     if eff_source == "mlp" and not hook_bank.is_moe:
         n_dim = int(hook_bank.mlp_dim)
         hidden_dim = int(hook_bank.hidden_dim)
-        perms = np.empty((n_layers, n_dim), dtype=np.int32)
+        phys_perms = np.empty((n_phys, n_dim), dtype=np.int32)
         u_prev: np.ndarray | None = None
         used_weights = 0
 
@@ -242,7 +244,7 @@ def compute_model_weight_topology(
                 logger.debug("Topology down_proj extraction skipped on L%d: %s", l_idx, exc)
 
             if down_w is None:
-                perms[l_idx] = np.arange(n_dim, dtype=np.int32)
+                phys_perms[l_idx] = np.arange(n_dim, dtype=np.int32)
                 continue
 
             used_weights += 1
@@ -264,7 +266,15 @@ def compute_model_weight_topology(
             u2, v2 = _fast_top2_svd(feat, seed=1000 + l_idx, n_iter=4)
             u_aligned, v_aligned = _align_subspace_2d(u2, v2, u_prev)
             u_prev = u_aligned
-            perms[l_idx] = compute_2d_cortical_order(v_aligned, cols=cols)
+            phys_perms[l_idx] = compute_2d_cortical_order(v_aligned, cols=cols)
+
+        if loop_schedule is not None and loop_schedule.is_looped:
+            perms = np.empty((n_layers, n_dim), dtype=np.int32)
+            for v in range(n_layers):
+                p_idx = int(loop_schedule.visit_map[v]["physical_layer"])
+                perms[v] = phys_perms[p_idx]
+        else:
+            perms = phys_perms
 
         return {
             "source": eff_source,
@@ -313,7 +323,7 @@ def compute_model_weight_topology(
 
     # 2. Fallback: gather first few attention q_proj / o_proj matrices if embeddings unavailable
     if not sample_rows:
-        for l_idx in range(min(n_layers, 4)):
+        for l_idx in range(min(n_phys, 4)):
             attn = getattr(hook_bank.layers[l_idx], "self_attn", None) or getattr(
                 hook_bank.layers[l_idx], "attn", None
             )

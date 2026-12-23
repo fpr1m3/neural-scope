@@ -90,8 +90,9 @@ export class MoERoutingRenderer {
     this.trail = 0.55;
 
     this.selectedLayer = -1;
-    this.pinnedExpert = null; // { layer, expert } | null
+    this.pinnedExpert = null; // { layer, expert, visits? } | null
     this.hoverCell = null; // { layer, expert, isDense? } | null
+    this.loopInfo = null;
 
     // 2D camera state
     this.zoom = 1.0;
@@ -455,24 +456,87 @@ export class MoERoutingRenderer {
       }
     }
 
-    // Selected layer crisp border lines
+    // Loop pass dividers & phase watermarks when viewing a looped model
+    const loopBounds =
+      this.loopInfo && Array.isArray(this.loopInfo.pass_boundaries)
+        ? this.loopInfo.pass_boundaries
+        : [];
+    if (loopBounds.length > 0) {
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = "rgba(148, 186, 240, 0.55)";
+      ctx.lineWidth = 1.0;
+      for (const b of loopBounds) {
+        if (b <= 0 || b >= L) continue;
+        const by = padTop + b * cellH;
+        ctx.beginPath();
+        ctx.moveTo(padLeft, by);
+        ctx.lineTo(padLeft + plotW, by);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      // Faint phase labels along the right edge of each segment
+      const vmap = Array.isArray(this.loopInfo.visit_map) ? this.loopInfo.visit_map : [];
+      const segStarts = [0, ...loopBounds.filter((b) => b > 0 && b < L)];
+      ctx.font = '700 8.5px ui-monospace, "JetBrains Mono", Menlo, monospace';
+      ctx.textAlign = "right";
+      ctx.textBaseline = "top";
+      for (const s of segStarts) {
+        const entry = vmap[s];
+        if (!entry) continue;
+        const tag =
+          entry.phase === "pre"
+            ? "PRE"
+            : entry.phase === "post"
+              ? "CODA"
+              : `PASS ${(entry.pass_idx ?? 0) + 1}`;
+        ctx.fillStyle = "rgba(180, 206, 244, 0.42)";
+        ctx.fillText(tag, padLeft + plotW - 6, padTop + s * cellH + 3);
+      }
+      ctx.restore();
+    }
+
+    // Selected layer crisp border lines (plus faint sibling pass tint for looped models)
     if (this.selectedLayer >= 0 && this.selectedLayer < L) {
       const sy = padTop + this.selectedLayer * cellH;
       ctx.strokeStyle = "rgba(56, 232, 255, 0.78)";
       ctx.lineWidth = 1.2;
       ctx.strokeRect(padLeft + 0.5, sy + 0.5, plotW - 1, Math.max(2, cellH - 1));
+
+      if (this.loopInfo && Array.isArray(this.loopInfo.visit_map)) {
+        const selEntry = this.loopInfo.visit_map[this.selectedLayer];
+        if (selEntry && selEntry.phase === "loop") {
+          ctx.strokeStyle = "rgba(255, 190, 60, 0.42)";
+          ctx.lineWidth = 1.0;
+          for (let v = 0; v < this.loopInfo.visit_map.length; v++) {
+            if (v === this.selectedLayer) continue;
+            if (this.loopInfo.visit_map[v].physical_layer === selEntry.physical_layer) {
+              const vy = padTop + v * cellH;
+              ctx.strokeRect(padLeft + 0.5, vy + 0.5, plotW - 1, Math.max(2, cellH - 1));
+            }
+          }
+        }
+      }
     }
 
-    // Pinned expert beacon box around (pl, pe)
+    // Pinned expert beacon box around (pl, pe) — supports single visit or all-pass sibling visits
     if (this.pinnedExpert) {
-      const { layer: pl, expert: pe } = this.pinnedExpert;
-      if (pl >= 0 && pl < L && pe >= 0 && pe < E && (moeLayerSet.size === 0 || moeLayerSet.has(pl))) {
+      const pe = this.pinnedExpert.expert;
+      const pinVisits =
+        Array.isArray(this.pinnedExpert.visits) && this.pinnedExpert.visits.length
+          ? this.pinnedExpert.visits
+          : [this.pinnedExpert.layer];
+      if (pe >= 0 && pe < E) {
         const px = padLeft + (pe / E - this.panX) * plotW * this.zoom;
-        const py = padTop + pl * cellH;
-
-        ctx.strokeStyle = "#ffe66d";
-        ctx.lineWidth = 2.0;
-        ctx.strokeRect(px - 1.5, py - 1.5, Math.max(4, drawW + 3), Math.max(4, drawH + 3));
+        for (const pl of pinVisits) {
+          if (pl >= 0 && pl < L && (moeLayerSet.size === 0 || moeLayerSet.has(pl))) {
+            const py = padTop + pl * cellH;
+            ctx.strokeStyle = pl === this.pinnedExpert.layer ? "#ffe66d" : "rgba(255, 230, 109, 0.72)";
+            ctx.lineWidth = pl === this.pinnedExpert.layer ? 2.0 : 1.4;
+            ctx.strokeRect(px - 1.5, py - 1.5, Math.max(4, drawW + 3), Math.max(4, drawH + 3));
+          }
+        }
       }
     }
 
@@ -577,6 +641,13 @@ export class MoERoutingRenderer {
     const moeRankMap = new Map(moeLayerList.map((li, idx) => [li, idx]));
     const moeSlabStep = moeLayerList.length > 32 ? Math.ceil(moeLayerList.length / 24) : 1;
     const denseSlabStep = L > 32 ? 4 : 2;
+    const loopBoundSet = new Set(
+      this.loopInfo && Array.isArray(this.loopInfo.pass_boundaries)
+        ? this.loopInfo.pass_boundaries
+        : []
+    );
+    const loopVMap =
+      this.loopInfo && Array.isArray(this.loopInfo.visit_map) ? this.loopInfo.visit_map : null;
 
     // Order layers back-to-front by projected slab center depth
     const layerOrder = [];
@@ -602,12 +673,22 @@ export class MoERoutingRenderer {
       ctx.restore();
     }
 
-    // 1. Draw translucent layer slabs (distinguishing MoE slabs vs dense MLP slabs)
+    // 1. Draw translucent layer slabs (distinguishing MoE slabs, dense slabs, and loop pass boundaries)
+    const passBorderColors = [
+      "rgba(56, 232, 255, 0.52)",
+      "rgba(255, 190, 60, 0.56)",
+      "rgba(46, 230, 166, 0.56)",
+      "rgba(168, 132, 255, 0.56)",
+    ];
     for (const { l } of layerOrder) {
       const isSel = this.selectedLayer === l;
-      const isPinnedLayer = this.pinnedExpert && this.pinnedExpert.layer === l;
+      const isPinnedLayer =
+        this.pinnedExpert &&
+        (this.pinnedExpert.layer === l ||
+          (Array.isArray(this.pinnedExpert.visits) && this.pinnedExpert.visits.includes(l)));
+      const isLoopBoundary = loopBoundSet.has(l);
       const isMoE = !moeLayerSet || moeLayerSet.has(l);
-      let shouldDraw = isSel || isPinnedLayer || l === 0 || l === L - 1;
+      let shouldDraw = isSel || isPinnedLayer || isLoopBoundary || l === 0 || l === L - 1;
       if (!shouldDraw) {
         if (isMoE) {
           const rank = moeRankMap.get(l) ?? l;
@@ -638,6 +719,15 @@ export class MoERoutingRenderer {
         ctx.strokeStyle = isMoE ? "rgba(56, 232, 255, 0.85)" : "rgba(148, 163, 184, 0.72)";
         ctx.lineWidth = 1.5;
         if (!isMoE) ctx.setLineDash([4, 3]);
+      } else if (isLoopBoundary && loopVMap && loopVMap[l]) {
+        const entry = loopVMap[l];
+        const bCol =
+          entry.phase === "post"
+            ? "rgba(255, 128, 171, 0.56)"
+            : passBorderColors[(entry.pass_idx ?? 0) % passBorderColors.length];
+        ctx.fillStyle = "rgba(26, 38, 62, 0.14)";
+        ctx.strokeStyle = bCol;
+        ctx.lineWidth = 1.1;
       } else if (!isMoE) {
         const dim = this.selectedLayer >= 0 ? 0.4 : 1.0;
         ctx.fillStyle = `rgba(26, 34, 52, ${(0.06 * dim).toFixed(3)})`;
@@ -654,17 +744,23 @@ export class MoERoutingRenderer {
       ctx.stroke();
       ctx.restore();
 
-      // Layer label on left edge for first/last/selected/milestone layers
-      if (isSel || isPinnedLayer || l === 0 || l === L - 1 || l % 8 === 0) {
+      // Layer label on left edge for first/last/selected/boundary/milestone layers
+      if (isSel || isPinnedLayer || isLoopBoundary || l === 0 || l === L - 1 || l % 8 === 0) {
         ctx.font = "600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
         ctx.fillStyle = isSel
           ? "#38e8ff"
-          : isMoE
-            ? "rgba(138, 153, 181, 0.65)"
-            : "rgba(110, 124, 150, 0.5)";
+          : isLoopBoundary
+            ? "rgba(180, 210, 248, 0.85)"
+            : isMoE
+              ? "rgba(138, 153, 181, 0.65)"
+              : "rgba(110, 124, 150, 0.5)";
         ctx.textAlign = "right";
         const suffix = !isMoE && moeLayerSet ? "·D" : "";
-        ctx.fillText(`L${String(l).padStart(2, "0")}${suffix}`, p0.sx - 6, p0.sy + 3);
+        const baseLbl =
+          loopVMap && loopVMap[l] && loopVMap[l].label
+            ? loopVMap[l].label
+            : `L${String(l).padStart(2, "0")}`;
+        ctx.fillText(`${baseLbl}${suffix}`, p0.sx - 6, p0.sy + 3);
       }
     }
 
@@ -712,7 +808,10 @@ export class MoERoutingRenderer {
           const [ex, ey, ez] = expertPos3D(l, e);
           const p = this._project3D(ex, ey, ez, w, h);
           const isPinned =
-            this.pinnedExpert && this.pinnedExpert.layer === l && this.pinnedExpert.expert === e;
+            this.pinnedExpert &&
+            this.pinnedExpert.expert === e &&
+            (this.pinnedExpert.layer === l ||
+              (Array.isArray(this.pinnedExpert.visits) && this.pinnedExpert.visits.includes(l)));
 
           const rgb = isPinned ? [255, 240, 128] : samplePalette(0.25 + 0.75 * rel, this.colormap);
           const rad = (1.8 + rel * 2.9) * (isSel || isPinned ? 1.45 : 1.0);
@@ -733,32 +832,39 @@ export class MoERoutingRenderer {
       }
     }
 
-    // Always draw gold beacon ring for pinned expert (stays visible when dormant or in Session Heatmap mode)
+    // Always draw gold beacon ring(s) for pinned expert (supports single visit or physical-layer across passes)
     if (this.pinnedExpert) {
-      const { layer: pl, expert: pe } = this.pinnedExpert;
-      if (pl >= 0 && pl < L && pe >= 0 && pe < E && (!moeLayerSet || moeLayerSet.has(pl))) {
-        const [px, py, pz] = expertPos3D(pl, pe);
-        const pp = this._project3D(px, py, pz, w, h);
-        const isActiveNow = this.curActiveMap && this.curActiveMap[pl * E + pe] > 0;
-        const ringRad = isActiveNow ? 8.0 : 6.5;
+      const pe = this.pinnedExpert.expert;
+      const pinnedVisits =
+        Array.isArray(this.pinnedExpert.visits) && this.pinnedExpert.visits.length > 0
+          ? this.pinnedExpert.visits
+          : [this.pinnedExpert.layer];
+      for (const pl of pinnedVisits) {
+        if (pl >= 0 && pl < L && pe >= 0 && pe < E && (!moeLayerSet || moeLayerSet.has(pl))) {
+          const [px, py, pz] = expertPos3D(pl, pe);
+          const pp = this._project3D(px, py, pz, w, h);
+          const isPrimary = pl === this.pinnedExpert.layer;
+          const isActiveNow = this.curActiveMap && this.curActiveMap[pl * E + pe] > 0;
+          const ringRad = isActiveNow ? (isPrimary ? 8.0 : 6.8) : isPrimary ? 6.5 : 5.4;
 
-        ctx.fillStyle = "rgba(255, 230, 109, 0.22)";
-        ctx.beginPath();
-        ctx.arc(pp.sx, pp.sy, ringRad + 3, 0, Math.PI * 2);
-        ctx.fill();
-
-        if (!isActiveNow) {
-          ctx.fillStyle = "rgba(255, 230, 109, 0.75)";
+          ctx.fillStyle = isPrimary ? "rgba(255, 230, 109, 0.22)" : "rgba(255, 230, 109, 0.14)";
           ctx.beginPath();
-          ctx.arc(pp.sx, pp.sy, 2.4, 0, Math.PI * 2);
+          ctx.arc(pp.sx, pp.sy, ringRad + 3, 0, Math.PI * 2);
           ctx.fill();
-        }
 
-        ctx.strokeStyle = "#ffe66d";
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.arc(pp.sx, pp.sy, ringRad, 0, Math.PI * 2);
-        ctx.stroke();
+          if (!isActiveNow) {
+            ctx.fillStyle = isPrimary ? "rgba(255, 230, 109, 0.75)" : "rgba(255, 230, 109, 0.52)";
+            ctx.beginPath();
+            ctx.arc(pp.sx, pp.sy, 2.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          ctx.strokeStyle = isPrimary ? "#ffe66d" : "rgba(255, 230, 109, 0.74)";
+          ctx.lineWidth = isPrimary ? 1.8 : 1.3;
+          ctx.beginPath();
+          ctx.arc(pp.sx, pp.sy, ringRad, 0, Math.PI * 2);
+          ctx.stroke();
+        }
       }
     }
 

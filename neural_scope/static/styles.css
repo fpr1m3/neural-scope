@@ -1780,12 +1780,246 @@ html, body {
   text-decoration: underline;
 }
 
+/* Loop Transformer Inspection UI (rendered only when modelInfo.is_looped === true) */
+.inspector-column.has-loop-panel {
+  grid-template-rows: minmax(62px, 0.55fr) auto minmax(112px, auto) minmax(105px, 1fr) auto;
+}
+
+.inspector-column.has-loop-panel .panel-logits .logits-list {
+  gap: 3px;
+  padding: 5px 8px;
+}
+
+.inspector-column.has-loop-panel .lens-sparkline-wrap {
+  padding: 4px 8px 6px;
+}
+
+.inspector-column.has-loop-panel .lens-sparkline-wrap canvas {
+  height: 30px;
+}
+
+.layer-rail.loop-rail {
+  width: 66px;
+}
+
+.layer-rail.loop-rail .layer-row-bar {
+  padding: 0 3px 0 5px;
+  gap: 3px;
+}
+
+.layer-rail.loop-rail .layer-row-bar > span:first-child {
+  width: 28px;
+  font-size: 7.5px;
+  letter-spacing: -0.02em;
+}
+
+.layer-row-bar.loop-phase-pre {
+  box-shadow: inset 2.5px 0 0 rgba(122, 162, 247, 0.58);
+}
+
+.layer-row-bar.loop-pass-0 {
+  box-shadow: inset 2.5px 0 0 rgba(56, 232, 255, 0.78);
+}
+
+.layer-row-bar.loop-pass-1 {
+  box-shadow: inset 2.5px 0 0 rgba(255, 190, 60, 0.86);
+}
+
+.layer-row-bar.loop-pass-2 {
+  box-shadow: inset 2.5px 0 0 rgba(46, 230, 166, 0.86);
+}
+
+.layer-row-bar.loop-pass-3 {
+  box-shadow: inset 2.5px 0 0 rgba(168, 132, 255, 0.86);
+}
+
+.layer-row-bar.loop-phase-post {
+  box-shadow: inset 2.5px 0 0 rgba(255, 128, 171, 0.78);
+}
+
+.layer-row-bar.loop-boundary {
+  border-top: 1px dashed rgba(148, 176, 224, 0.48);
+}
+
+.layer-row-bar.loop-sibling {
+  background: rgba(255, 190, 60, 0.14);
+  color: #ffd479;
+}
+
+.layer-row-bar.selected.loop-sibling {
+  background: rgba(56, 232, 255, 0.24);
+  color: var(--cyan);
+}
+
+.pinned-expert-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.panel-loop {
+  min-height: 112px;
+  max-height: 196px;
+}
+
+.loop-passes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 7px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-hi) transparent;
+}
+
+.loop-passes-list::-webkit-scrollbar {
+  width: 5px;
+}
+
+.loop-passes-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.loop-passes-list::-webkit-scrollbar-thumb {
+  background: var(--border-hi);
+  border-radius: 3px;
+}
+
+.loop-pass-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2.5px;
+  padding: 3.5px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  background: #090d15;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  cursor: pointer;
+  text-align: left;
+  flex-shrink: 0;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.loop-pass-card:hover {
+  border-color: var(--cyan);
+  background: rgba(56, 232, 255, 0.06);
+}
+
+.loop-pass-card.selected {
+  border-color: var(--cyan);
+  background: rgba(56, 232, 255, 0.13);
+  box-shadow: 0 0 0 1px rgba(56, 232, 255, 0.25);
+}
+
+.loop-pass-card.pass-0 { border-left-color: #38e8ff; }
+.loop-pass-card.pass-1 { border-left-color: #ffbe3c; }
+.loop-pass-card.pass-2 { border-left-color: #2ee6a6; }
+.loop-pass-card.pass-3 { border-left-color: #a884ff; }
+
+.loop-pass-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.loop-pass-badge {
+  font-weight: 700;
+  font-size: 10px;
+  letter-spacing: 0.03em;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.loop-coda-pred {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.loop-coda-tok {
+  padding: 1px 5px;
+  border-radius: 3px;
+  border: 1px solid rgba(56, 232, 255, 0.35);
+  background: rgba(56, 232, 255, 0.10);
+  color: #e6edf8;
+  font-weight: 600;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.loop-coda-tok.locked {
+  border-color: rgba(46, 230, 166, 0.58);
+  background: rgba(46, 230, 166, 0.14);
+  color: #a8ffdf;
+}
+
+.loop-coda-flip {
+  color: var(--amber);
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.loop-coda-prob {
+  color: var(--emerald);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.loop-pass-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.loop-metric-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.loop-metric-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 9px;
+  color: var(--text-dim);
+}
+
+.loop-metric-head strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.loop-mini-track {
+  height: 3.5px;
+  border-radius: 2px;
+  background: #141c2c;
+  overflow: hidden;
+}
+
+.loop-mini-fill {
+  height: 100%;
+  border-radius: 2px;
+}
+
+.loop-mini-fill.turn { background: linear-gradient(90deg, var(--amber), #ff6b81); }
+.loop-mini-fill.cos  { background: linear-gradient(90deg, var(--cyan), var(--emerald)); }
+.loop-mini-fill.gate { background: linear-gradient(90deg, var(--violet), var(--cyan)); }
+
 @media (max-width: 1100px) {
   .observatory {
     grid-template-columns: 1fr;
     overflow-y: auto;
   }
-  .inspector-column {
+  .inspector-column,
+  .inspector-column.has-loop-panel {
     grid-template-rows: auto;
   }
 }

@@ -72,6 +72,15 @@
       <div class="transport-group">
         <button type="button" id="btn-pause" class="btn btn-ghost" title="Pause / Resume (Space)" disabled>Pause</button>
         <button type="button" id="btn-step" class="btn btn-ghost" title="Step 1 token" disabled>Step</button>
+        <label class="inline-select hidden" id="loop-passes-wrap" title="Loop pass count for variable-loop models (applies on next Generate)">
+          <span>Passes</span>
+          <select id="loop-passes-select">
+            <option value="1">1P</option>
+            <option value="2">2P</option>
+            <option value="3" selected>3P</option>
+            <option value="4">4P</option>
+          </select>
+        </label>
         <label class="inline-select" title="Throttle generation speed so you can watch activations evolve">
           <span>Cadence</span>
           <select id="speed-select">
@@ -142,6 +151,12 @@
                 <option value="prob" selected>Prob + Lock</option>
                 <option value="entropy">Entropy H</option>
                 <option value="kl">KL → Final</option>
+              </select>
+
+              <select id="coda-lens-select" class="compact-select hidden" title="Looped / Attention Residual Logit Lens projection mode">
+                <option value="block_final" selected>Block-Final</option>
+                <option value="full_coda">Full Coda</option>
+                <option value="raw">Raw Layer</option>
               </select>
 
               <!-- Cortical / Topographic Neuron Sorting -->
@@ -281,7 +296,7 @@
       </div>
 
       <!-- Right Inspector Column -->
-      <aside class="inspector-column">
+      <aside class="inspector-column" id="inspector-column">
         <!-- Generated Text Transcript -->
         <section class="panel panel-transcript">
           <div class="panel-header compact">
@@ -310,6 +325,18 @@
             </div>
             <canvas id="lens-sparkline"></canvas>
           </div>
+        </section>
+
+        <!-- Loop Pass Dynamics Inspector (shown only when modelInfo.is_looped === true) -->
+        <section class="panel panel-loop hidden" id="panel-loop-dynamics">
+          <div class="panel-header compact">
+            <h2 class="panel-title">LOOP PASS DYNAMICS</h2>
+            <div class="logits-header-right">
+              <button type="button" class="lens-pill" id="btn-loop-coda-mode" title="Cycle Coda Lens projection: Block-Final (fast) → Full Coda (exact 6L replay) → Raw Layer">Block-Final</button>
+              <span class="panel-hint" id="loop-panel-hint">3 Passes</span>
+            </div>
+          </div>
+          <div class="loop-passes-list" id="loop-passes-list"></div>
         </section>
 
         <!-- Top Firing Neurons / MoE Telemetry Inspector -->
@@ -380,7 +407,10 @@
           <!-- Pinned Expert / SAE Concept Banner -->
           <div class="pinned-expert-bar hidden" id="pinned-expert-bar">
             <span id="pinned-expert-label">Pinned L00 · E000</span>
-            <button type="button" id="btn-clear-expert" class="btn-mini">Clear</button>
+            <div class="pinned-expert-actions">
+              <button type="button" id="btn-pin-scope" class="btn-mini hidden" title="Toggle pinning this pass visit vs. physical layer across all passes">This Visit</button>
+              <button type="button" id="btn-clear-expert" class="btn-mini">Clear</button>
+            </div>
           </div>
 
           <div class="spikes-list" id="spikes-list"></div>
@@ -396,6 +426,7 @@
             <span class="roadmap-badge active">Cortical Map</span>
             <span class="roadmap-badge active">Steering</span>
             <span class="roadmap-badge active" title="Plug-in Sparse Autoencoder (SAE) features & concept steering">SAE Features</span>
+            <span class="roadmap-badge active" title="Looped transformer pass unrolling, message gates & Coda Lens">Loop Depth</span>
           </div>
         </section>
       </aside>
