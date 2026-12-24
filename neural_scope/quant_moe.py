@@ -21,6 +21,7 @@ This module provides:
 from __future__ import annotations
 
 from contextlib import contextmanager
+import inspect
 from typing import Any, Iterator
 
 import torch
@@ -28,6 +29,21 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 FUSED_EXPERT_PARAMS = ("gate_up_proj", "down_proj")
+
+
+def _act_fn_accepts_pair(act_fn: Any) -> bool:
+    """Return True if `act_fn` accepts two arguments `(gate, up)` (e.g. Inkling2LoopSoftcappedSwiGLU)."""
+    target = act_fn.forward if isinstance(act_fn, nn.Module) else act_fn
+    try:
+        sig = inspect.signature(target)
+    except (TypeError, ValueError):
+        return False
+    positional = [
+        p
+        for p in sig.parameters.values()
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    return len(positional) >= 2
 
 
 def _is_fused_3d_experts_module(module: nn.Module) -> bool:
@@ -64,7 +80,7 @@ class NF4Experts3D(nn.Module):
     """Drop-in 4-bit NF4 replacement for fused 3D MoE expert blocks (`gate_up_proj` + `down_proj`).
 
     Stores each expert independently packed in NF4 so forward only dequantizes the
-    active Top-K experts for each token (e.g. 8 of 128 in Qwen3-30B-A3B).
+    active Top-K experts for each token (e.g. 8 of 128 in Qwen3-30B-A3B or Inkling-2-Mini).
     """
 
     def __init__(
@@ -77,6 +93,8 @@ class NF4Experts3D(nn.Module):
         quant_type: str = "nf4",
         compress_statistics: bool = True,
         blocksize: int = 64,
+        two_arg_act: bool | None = None,
+        accumulate_fp32: bool = False,
     ) -> None:
         super().__init__()
         self.num_experts = int(num_experts)
@@ -87,6 +105,10 @@ class NF4Experts3D(nn.Module):
         self.quant_type = quant_type
         self.compress_statistics = bool(compress_statistics)
         self.blocksize = int(blocksize)
+        self._two_arg_act = (
+            _act_fn_accepts_pair(act_fn) if two_arg_act is None else bool(two_arg_act)
+        )
+        self._accumulate_fp32 = bool(accumulate_fp32)
 
         # Placeholder meta-shaped parameters matching the original 3D shapes so
         # accelerate/transformers computes the exact 0.5 byte/param footprint during device_map planning.
@@ -114,6 +136,9 @@ class NF4Experts3D(nn.Module):
         compute_dtype = getattr(quantization_config, "bnb_4bit_compute_dtype", None) or torch.bfloat16
         quant_type = getattr(quantization_config, "bnb_4bit_quant_type", "nf4") or "nf4"
         compress_statistics = bool(getattr(quantization_config, "bnb_4bit_use_double_quant", True))
+        two_arg_act = _act_fn_accepts_pair(module.act_fn)
+        mod_name = type(module).__name__.lower()
+        accumulate_fp32 = two_arg_act or "inkling2" in mod_name
         return cls(
             num_experts=num_experts,
             hidden_dim=hidden_dim,
@@ -122,6 +147,8 @@ class NF4Experts3D(nn.Module):
             compute_dtype=compute_dtype,
             quant_type=quant_type,
             compress_statistics=compress_statistics,
+            two_arg_act=two_arg_act,
+            accumulate_fp32=accumulate_fp32,
         )
 
     def quantize_expert_param(self, attr_name: str, weight_3d: torch.Tensor) -> nn.Parameter:
@@ -185,7 +212,8 @@ class NF4Experts3D(nn.Module):
     ) -> torch.Tensor:
         out_dtype = hidden_states.dtype
         compute_dtype = self.compute_dtype if hidden_states.device.type != "cpu" else out_dtype
-        final_hidden_states = torch.zeros_like(hidden_states)
+        acc_dtype = torch.float32 if self._accumulate_fp32 else out_dtype
+        final_hidden_states = torch.zeros_like(hidden_states, dtype=acc_dtype)
 
         with torch.no_grad():
             expert_mask = F.one_hot(top_k_index, num_classes=self.num_experts + 1)
@@ -202,16 +230,19 @@ class NF4Experts3D(nn.Module):
             w_gu = self._dequantize_expert("gate_up_proj", expert_idx, compute_dtype)
             gate, up = F.linear(current_state, w_gu).chunk(2, dim=-1)
             del w_gu
-            current_hidden = self.act_fn(gate) * up
+            if self._two_arg_act:
+                current_hidden = self.act_fn(gate, up)
+            else:
+                current_hidden = self.act_fn(gate) * up
 
             w_down = self._dequantize_expert("down_proj", expert_idx, compute_dtype)
             current_hidden = F.linear(current_hidden, w_down)
             del w_down
 
             current_hidden = current_hidden * top_k_weights[token_idx, top_k_pos, None].to(compute_dtype)
-            final_hidden_states.index_add_(0, token_idx, current_hidden.to(out_dtype))
+            final_hidden_states.index_add_(0, token_idx, current_hidden.to(acc_dtype))
 
-        return final_hidden_states
+        return final_hidden_states.to(out_dtype)
 
 
 def replace_fused_moe_experts_with_nf4(

@@ -58,6 +58,21 @@ const MOE_PRESETS = [
   },
 ];
 
+const LOOP_PRESETS = [
+  {
+    label: "Loop Reasoning",
+    prompt: "Trace how looped transformer passes refine next-token predictions through cross-loop message gates.",
+  },
+  {
+    label: "Message Gate Code",
+    prompt: "Write a clean Python function implementing Attention Residuals and a gated cross-loop residual update.",
+  },
+  {
+    label: "Coda Metaphor",
+    prompt: "Describe a 24-layer looped transformer executing 3 passes as an orchestra rehearsing a melody.",
+  },
+];
+
 const ART_PRESETS = [
   { label: "Torus Knot", prompt: "Sculpt a spinning 3D holographic torus knot and twin orbital MoE helices" },
   { label: "Double Helix", prompt: "Weave a luminous 3D DNA double helix with pulsing base-pair rungs" },
@@ -78,6 +93,12 @@ const state = {
   modelsCatalog: null,
   isMoE: false,
   isArt: false,
+  isLooped: false,
+  loopInfo: null,
+  hasBlockAttnRes: false,
+  loopPasses: 3,
+  codaLensMode: "full_coda",   // "full_coda" | "block_final" | "raw"
+  pinScope: "visit",           // "visit" | "physical"
   hasLogitLens: true,
   hasTopology: true,
   hasSteering: true,
@@ -119,7 +140,7 @@ const state = {
   logitsFollowLayer: true,
   maxTps: 4,
   selectedLayer: -1,
-  pinnedExpert: null,     // { layer, expert } | null
+  pinnedExpert: null,     // { layer, expert, visits? } | null
   pinnedTokenSet: new Set(),
   headMode: "mean",
   token0IsSpecial: true,
@@ -176,6 +197,8 @@ const presetGroup = $("preset-group");
 const btnStop = $("btn-stop");
 const btnPause = $("btn-pause");
 const btnStep = $("btn-step");
+const loopPassesWrap = $("loop-passes-wrap");
+const loopPassesSelect = $("loop-passes-select");
 const speedSelect = $("speed-select");
 const scrubber = $("history-scrubber");
 const btnLive = $("btn-live");
@@ -202,6 +225,7 @@ const moeDisplayGroup = $("moe-display-group");
 const lensDisplayGroup = $("lens-display-group");
 const saeDisplayGroup = $("sae-display-group");
 const lensMetricSelect = $("lens-metric-select");
+const codaLensSelect = $("coda-lens-select");
 const topologyGroup = $("topology-group");
 const normGroup = $("norm-group");
 const colormapSelect = $("colormap-select");
@@ -225,6 +249,7 @@ const hideSinkWrap = $("hide-sink-wrap");
 const hideSinkLabel = $("hide-sink-label");
 const hideSinkToggle = $("hide-sink-toggle");
 const attnMinSlider = $("attn-min-slider");
+const inspectorColumn = $("inspector-column");
 const transcriptBody = $("transcript-body");
 const transcriptHint = $("transcript-hint");
 const logitsPanelTitle = $("logits-panel-title");
@@ -234,6 +259,10 @@ const logitsList = $("logits-list");
 const lensSparklineWrap = $("lens-sparkline-wrap");
 const lensSparklineMeta = $("lens-sparkline-meta");
 const lensSparkline = $("lens-sparkline");
+const panelLoopDynamics = $("panel-loop-dynamics");
+const btnLoopCodaMode = $("btn-loop-coda-mode");
+const loopPanelHint = $("loop-panel-hint");
+const loopPassesList = $("loop-passes-list");
 const spikesList = $("spikes-list");
 const inspectorPanelTitle = $("inspector-panel-title");
 const inspectorPanelHint = $("inspector-panel-hint");
@@ -255,6 +284,7 @@ const saeSteerLabel = $("sae-steer-label");
 const btnClearSaeSteer = $("btn-clear-sae-steer");
 const pinnedExpertBar = $("pinned-expert-bar");
 const pinnedExpertLabel = $("pinned-expert-label");
+const btnPinScope = $("btn-pin-scope");
 const btnClearExpert = $("btn-clear-expert");
 
 function decodeBase64Int32(b64) {
@@ -323,6 +353,77 @@ function formatMoEWeight(w, moe, rowWeights) {
   return `${(val * 100).toFixed(1)}%`;
 }
 
+function getVisitMeta(visitIdx) {
+  if (!state.isLooped || !state.loopInfo || !Array.isArray(state.loopInfo.visit_map)) {
+    return null;
+  }
+  return state.loopInfo.visit_map[visitIdx] || null;
+}
+
+function formatLayerLabel(visitIdx, compact = false, pad = true) {
+  const entry = getVisitMeta(visitIdx);
+  if (entry) {
+    if (compact && entry.rail_label) return entry.rail_label;
+    if (entry.label) return entry.label;
+  }
+  return `L${pad ? String(visitIdx).padStart(2, "0") : String(visitIdx)}`;
+}
+
+function getSiblingVisits(visitIdx) {
+  const entry = getVisitMeta(visitIdx);
+  if (!entry || !state.loopInfo) return [visitIdx];
+  if (Array.isArray(state.loopInfo.physical_to_visits)) {
+    const list = state.loopInfo.physical_to_visits[entry.physical_layer];
+    if (Array.isArray(list) && list.length > 0) return list.slice();
+  }
+  if (Array.isArray(state.loopInfo.visit_map)) {
+    const visits = [];
+    for (let v = 0; v < state.loopInfo.visit_map.length; v++) {
+      const vm = state.loopInfo.visit_map[v];
+      if (vm && vm.physical_layer === entry.physical_layer) visits.push(v);
+    }
+    if (visits.length > 0) return visits;
+  }
+  return [visitIdx];
+}
+
+function resolvePinnedVisits(pinned) {
+  if (!pinned) return [];
+  if (Array.isArray(pinned.visits) && pinned.visits.length > 0) return pinned.visits;
+  return [pinned.layer];
+}
+
+function syncRailSiblingHighlights(anchorVisit = -1) {
+  const target = anchorVisit >= 0 ? anchorVisit : state.selectedLayer;
+  const siblings =
+    state.isLooped && target >= 0 ? new Set(getSiblingVisits(target)) : new Set();
+  const hasMultiple = siblings.size > 1;
+  for (const el of layerRailTrack.children) {
+    const v = Number(el.dataset.layer);
+    el.classList.toggle("loop-sibling", hasMultiple && siblings.has(v));
+  }
+}
+
+function codaModeDisplayLabel(mode) {
+  if (mode === "full_coda") return "Full Coda";
+  if (mode === "raw") return "Raw Layer";
+  return "Block-Final";
+}
+
+function setCodaLensMode(mode, notifyServer = true) {
+  const valid = mode === "full_coda" || mode === "raw" ? mode : "block_final";
+  state.codaLensMode = valid;
+  if (codaLensSelect) codaLensSelect.value = valid;
+  if (btnLoopCodaMode) btnLoopCodaMode.textContent = codaModeDisplayLabel(valid);
+  if (notifyServer) {
+    sendJson({ type: "config", coda_lens_mode: valid });
+  }
+  if (state.viewIndex >= 0 && state.frames[state.viewIndex]) {
+    if (state.isLooped) renderLoopInspector(state.frames[state.viewIndex]);
+    if (state.source === "logit_lens") showFrameAt(state.viewIndex, false);
+  }
+}
+
 function defaultHudText() {
   if (state.source === "sae") {
     if (!state.hasSae) {
@@ -349,7 +450,7 @@ function defaultHudText() {
   if (state.brushEnabled) {
     if (state.viewMode === "3d") {
       return state.selectedLayer >= 0
-        ? `Brush active on L${String(state.selectedLayer).padStart(2, "0")} 3D slab · Drag slab to paint · Shift+drag to orbit`
+        ? `Brush active on ${formatLayerLabel(state.selectedLayer)} 3D slab · Drag slab to paint · Shift+drag to orbit`
         : "Brush active · Click a layer on the rail to paint its 3D slab (or drag to orbit)";
     }
     return `Brush active (${state.brushMode}) · Drag to paint steering · Shift+drag to pan · Press B to exit`;
@@ -379,7 +480,7 @@ const neuronRenderer = new NeuronWebGLRenderer(neuronCanvas, {
     const mapStr = info.mapped ? ` [Map #${info.displaySlot.toLocaleString()}]` : "";
     const slabStr =
       info.slabRow !== undefined ? ` · Slab (${info.slabCol},${info.slabRow})` : ` · ${info.zoom.toFixed(1)}×`;
-    neuronHud.textContent = `L${String(info.layer).padStart(2, "0")} · Neuron #${info.neuron.toLocaleString()}${mapStr} · val ${sign}${info.signed.toFixed(3)}${slabStr}`;
+    neuronHud.textContent = `${formatLayerLabel(info.layer)} · Neuron #${info.neuron.toLocaleString()}${mapStr} · val ${sign}${info.signed.toFixed(3)}${slabStr}`;
   },
   onLayerClick: (layer) => {
     setSelectedLayer(state.selectedLayer === layer ? -1 : layer);
@@ -396,7 +497,7 @@ const moeRenderer = new MoERoutingRenderer(moeCanvas, {
       return;
     }
     if (info.isDense) {
-      neuronHud.textContent = `L${String(info.layer).padStart(2, "0")} · Dense MLP layer (no MoE routing)`;
+      neuronHud.textContent = `${formatLayerLabel(info.layer)} · Dense MLP layer (no MoE routing)`;
       return;
     }
     const status =
@@ -404,7 +505,7 @@ const moeRenderer = new MoERoutingRenderer(moeCanvas, {
         ? `ACTIVE #${info.activeRank + 1} (w=${info.weight.toFixed(3)}, p=${info.rawProb.toFixed(3)})`
         : `dormant (p=${info.rawProb.toFixed(3)})`;
     neuronHud.textContent =
-      `L${String(info.layer).padStart(2, "0")} · E${String(info.expert).padStart(3, "0")} · ${status} · ` +
+      `${formatLayerLabel(info.layer)} · E${String(info.expert).padStart(3, "0")} · ${status} · ` +
       `Session ${info.sessionCount}/${info.sessionTotal} (${info.sessionPct.toFixed(0)}%)`;
   },
   onExpertClick: (layer, expert) => {
@@ -429,7 +530,7 @@ const lensRenderer = new LogitLensRenderer(lensCanvas, {
       neuronHud.textContent = defaultHudText();
       return;
     }
-    const lTag = `L${String(info.layer).padStart(2, "0")}`;
+    const lTag = formatLayerLabel(info.layer);
     const top1 = formatLensToken(info.top1Text);
     const tgt = formatLensToken(info.targetText);
     const inPart = info.tokenText !== undefined ? `In "${formatLensToken(info.tokenText)}" · ` : "";
@@ -837,7 +938,7 @@ function syncSteeringUI() {
     if (count > 0) {
       const layerPreview = state.steerSummary.layers
         .slice(0, 4)
-        .map((l) => `L${l}`)
+        .map((l) => formatLayerLabel(l))
         .join(", ");
       const more = state.steerSummary.layers.length > 4 ? "…" : "";
       const targetTag = getActiveNeuronTarget().toUpperCase();
@@ -845,7 +946,7 @@ function syncSteeringUI() {
     } else if (state.viewMode === "3d") {
       brushStatus.textContent =
         state.selectedLayer >= 0
-          ? `3D Slab L${String(state.selectedLayer).padStart(2, "0")} ready · Drag on slab to paint`
+          ? `3D Slab ${formatLayerLabel(state.selectedLayer)} ready · Drag on slab to paint`
           : "Select a layer on the rail to paint its 3D slab";
     } else {
       brushStatus.textContent = "Drag on canvas to paint causal interventions · Shift+drag pans";
@@ -958,6 +1059,9 @@ function syncPrimaryCanvasVisibility() {
   lensDisplayGroup.classList.toggle("hidden", !showingLens);
   if (saeDisplayGroup) saeDisplayGroup.classList.toggle("hidden", !showingSae);
   lensMetricSelect.classList.toggle("hidden", !(showingLens && state.lensDisplay === "grid"));
+  if (codaLensSelect) {
+    codaLensSelect.classList.toggle("hidden", !(showingLens && (state.isLooped || state.hasBlockAttnRes)));
+  }
   if (topologyGroup) {
     topologyGroup.classList.toggle("hidden", !showingNeurons || !state.hasTopology);
   }
@@ -1089,9 +1193,13 @@ function installPresets(presets) {
   }
 }
 
-function configurePresetsForModel(isMoE, isArt = false) {
+function configurePresetsForModel(isMoE, isArt = false, isLooped = false) {
   if (isArt) {
     installPresets(ART_PRESETS);
+    return;
+  }
+  if (isLooped) {
+    installPresets(LOOP_PRESETS);
     return;
   }
   if (isMoE) {
@@ -1132,8 +1240,10 @@ function resetSessionForModelSwitch() {
   statMoe.textContent = "—";
   logitsList.innerHTML = "";
   spikesList.innerHTML = "";
+  if (loopPassesList) loopPassesList.innerHTML = "";
   lensSparklineWrap.classList.add("hidden");
   pinnedExpertBar.classList.add("hidden");
+  if (btnPinScope) btnPinScope.classList.add("hidden");
   transcriptBody.innerHTML =
     '<span class="placeholder-note">Press <strong>Generate</strong> to stream activations and attention arcs in real time.</span>';
 
@@ -1152,21 +1262,52 @@ function resetSessionForModelSwitch() {
 
 function populateModelSelectors(info) {
   const prevModel = state.modelInfo;
-  const isSwitch =
+  const prevPasses = prevModel && prevModel.loop ? prevModel.loop.loop_num_passes : null;
+  const nextPasses = info && info.loop ? info.loop.loop_num_passes : null;
+  const isModelSwitch =
     prevModel !== null &&
     (prevModel.model_id !== info.model_id ||
       prevModel.mode !== info.mode ||
-      prevModel.n_layers !== info.n_layers ||
-      prevModel.is_moe !== info.is_moe);
-  const isInitialOrSwitch = prevModel === null || isSwitch;
+      prevModel.is_moe !== info.is_moe ||
+      Boolean(prevModel.is_looped) !== Boolean(info.is_looped));
+  const isDepthChange =
+    prevModel !== null &&
+    !isModelSwitch &&
+    (prevModel.n_layers !== info.n_layers || prevPasses !== nextPasses);
+  const isInitialOrSwitch = prevModel === null || isModelSwitch;
+  const needsStructureRebuild = isInitialOrSwitch || isDepthChange;
 
-  if (isSwitch) {
+  if (isModelSwitch) {
     resetSessionForModelSwitch();
+  } else if (isDepthChange) {
+    state.selectedLayer = -1;
+    state.pinnedExpert = null;
+    state.pinnedTokenSet.clear();
+    state.topologies.weights = { mlp: null, residual: null };
+    state.topologies.coact = { mlp: null, residual: null };
+    state.steerMaps.mlp.clear();
+    state.steerMaps.residual.clear();
+    state.steerOverlays = { mlp: null, residual: null };
+    state.steerSummary = { active_count: 0, mlp_count: 0, residual_count: 0, layers: [] };
+    neuronRenderer.selectedLayer = -1;
+    moeRenderer.selectedLayer = -1;
+    moeRenderer.pinnedExpert = null;
+    lensRenderer.selectedLayer = -1;
+    attnRenderer.selectedLayer = -1;
+    pinnedExpertBar.classList.add("hidden");
+    if (btnPinScope) btnPinScope.classList.add("hidden");
+    syncSteeringUI();
   }
 
   state.modelInfo = info;
   state.isArt = info.mode === "art";
   state.isMoE = Boolean(info.is_moe && info.n_experts > 0);
+  state.isLooped = Boolean(info.is_looped && info.loop);
+  state.loopInfo = state.isLooped ? info.loop : null;
+  state.hasBlockAttnRes = Boolean(info.has_block_attn_res || state.isLooped);
+  if (state.isLooped && state.loopInfo && state.loopInfo.loop_num_passes) {
+    state.loopPasses = Number(state.loopInfo.loop_num_passes);
+  }
   state.hasLogitLens = info.has_logit_lens !== false;
   state.hasTopology = info.has_topology !== false;
   state.hasSteering = info.has_steering !== false;
@@ -1180,12 +1321,53 @@ function populateModelSelectors(info) {
   syncSaeSteerStrip();
   btnSourceLens.classList.toggle("hidden", !state.hasLogitLens);
 
-  if (isInitialOrSwitch) {
+  // Propagate loop metadata to renderers & inspector panels (zero impact for standard models)
+  moeRenderer.loopInfo = state.isLooped ? state.loopInfo : null;
+  lensRenderer.loopInfo = state.isLooped ? state.loopInfo : null;
+  neuronRenderer.loopBoundaries =
+    state.isLooped && state.loopInfo && Array.isArray(state.loopInfo.pass_boundaries)
+      ? state.loopInfo.pass_boundaries
+      : [];
+
+  if (inspectorColumn) {
+    inspectorColumn.classList.toggle("has-loop-panel", state.isLooped);
+  }
+  if (panelLoopDynamics) {
+    panelLoopDynamics.classList.toggle("hidden", !state.isLooped);
+  }
+  if (loopPassesWrap && loopPassesSelect) {
+    const canChange = Boolean(state.isLooped && state.loopInfo && state.loopInfo.can_change_passes);
+    loopPassesWrap.classList.toggle("hidden", !canChange);
+    if (canChange) {
+      const pStr = String(state.loopPasses);
+      if (!Array.from(loopPassesSelect.options).some((o) => o.value === pStr)) {
+        const opt = document.createElement("option");
+        opt.value = pStr;
+        opt.textContent = `${pStr}P`;
+        loopPassesSelect.appendChild(opt);
+      }
+      loopPassesSelect.value = pStr;
+    }
+  }
+  if (state.isLooped) {
+    setCodaLensMode(state.codaLensMode, false);
+    if (loopPanelHint) {
+      const nPhys = info.n_physical_layers || info.n_layers;
+      loopPanelHint.textContent = `${state.loopPasses}P · ${nPhys}L → ${info.n_layers}V`;
+    }
+  }
+
+  if (needsStructureRebuild) {
     // Reset cached topologies & steering overlays when model dimensions change
     state.topologies.weights = { mlp: null, residual: null };
     state.topologies.coact = { mlp: null, residual: null };
     state.steerOverlays = { mlp: null, residual: null };
   }
+
+  const depthBadge = state.isLooped
+    ? `${info.n_physical_layers || info.n_layers}L × ${state.loopPasses}P (${info.n_layers}V)`
+    : `${info.n_layers}L`;
+  const depthUnit = state.isLooped ? "V" : "L";
 
   if (state.isArt) {
     modelBadge.textContent =
@@ -1207,7 +1389,7 @@ function populateModelSelectors(info) {
     }
 
     if (isInitialOrSwitch) {
-      configurePresetsForModel(true, true);
+      configurePresetsForModel(true, true, false);
       state.maxTps = 24;
       if (speedSelect) speedSelect.value = "24";
       neuronRenderer.trail = 0.65;
@@ -1221,8 +1403,13 @@ function populateModelSelectors(info) {
     }
   } else if (state.isMoE) {
     const sharedTag = info.has_shared_expert ? "+S" : "";
+    const shortModel =
+      state.isLooped && typeof info.model_id === "string" && info.model_id.includes("/")
+        ? info.model_id.split("/").pop()
+        : info.model_id;
     modelBadge.textContent =
-      `${info.model_id} · ${info.n_layers}L · ${info.n_experts}E (Top-${info.moe_top_k}${sharedTag}) · ${info.n_heads}H · ${info.device.toUpperCase()}`;
+      `${shortModel} · ${depthBadge} · ${info.n_experts}E (Top-${info.moe_top_k}${sharedTag}) · ${info.n_heads}H · ${info.device.toUpperCase()}`;
+    modelBadge.title = `${info.model_id} — click Models to switch`;
     statNeuronsLabel.textContent = "ACTIVE EXPERTS";
     statNeurons.textContent = `Top-${info.moe_top_k} / ${info.n_experts}E`;
     metricMoeRouting.classList.remove("hidden");
@@ -1236,20 +1423,25 @@ function populateModelSelectors(info) {
     moeRenderer.topK = info.moe_top_k;
     moeRenderer.moeLayers = info.moe_layers || [];
     if (state.source !== "sae") {
-      neuronDimsLabel.textContent = `${info.n_layers}L × ${info.n_experts}E · Top-${info.moe_top_k}`;
+      neuronDimsLabel.textContent = `${info.n_layers}${depthUnit} × ${info.n_experts}E · Top-${info.moe_top_k}`;
     }
 
-    if (isSwitch) {
+    if (isModelSwitch) {
       setAutoOrbit(false);
       setViewMode("2d");
     }
     if (isInitialOrSwitch) {
-      configurePresetsForModel(true, false);
+      configurePresetsForModel(true, false, state.isLooped);
       setSource("experts", false);
     }
   } else {
     const totalN = (info.total_mlp_neurons || info.n_layers * info.mlp_dim || 0).toLocaleString();
-    modelBadge.textContent = `${info.model_id} · ${info.n_layers}L · ${info.n_heads}H · ${info.device.toUpperCase()}`;
+    const shortModel =
+      state.isLooped && typeof info.model_id === "string" && info.model_id.includes("/")
+        ? info.model_id.split("/").pop()
+        : info.model_id;
+    modelBadge.textContent = `${shortModel} · ${depthBadge} · ${info.n_heads}H · ${info.device.toUpperCase()}`;
+    modelBadge.title = `${info.model_id} — click Models to switch`;
     statNeuronsLabel.textContent = "NEURONS LIVE";
     statNeurons.textContent = totalN;
     metricMoeRouting.classList.add("hidden");
@@ -1257,20 +1449,23 @@ function populateModelSelectors(info) {
     btnSourceExperts.classList.add("hidden");
     btnSourceMlp.textContent = "MLP SwiGLU";
     if (state.source !== "sae") {
-      neuronDimsLabel.textContent = `${info.n_layers}L × ${(info.mlp_dim || 0).toLocaleString()}N`;
+      neuronDimsLabel.textContent = `${info.n_layers}${depthUnit} × ${(info.mlp_dim || 0).toLocaleString()}N`;
     }
 
-    if (isSwitch) {
+    if (isModelSwitch) {
       setAutoOrbit(false);
       setViewMode("2d");
-      configurePresetsForModel(false, false);
+      configurePresetsForModel(false, false, state.isLooped);
     }
     if (isInitialOrSwitch) {
+      if (state.isLooped && !isModelSwitch) {
+        configurePresetsForModel(false, false, true);
+      }
       setSource("mlp", false);
     }
   }
 
-  if (!isInitialOrSwitch) {
+  if (!needsStructureRebuild) {
     syncPrimaryCanvasVisibility();
     if (state.source === "sae") {
       const curFrame =
@@ -1288,7 +1483,7 @@ function populateModelSelectors(info) {
   for (let l = 0; l < info.n_layers; l++) {
     const opt = document.createElement("option");
     opt.value = String(l);
-    opt.textContent = `L${String(l).padStart(2, "0")}`;
+    opt.textContent = formatLayerLabel(l);
     attnLayerSelect.appendChild(opt);
   }
 
@@ -1301,26 +1496,83 @@ function populateModelSelectors(info) {
     attnHeadSelect.appendChild(opt);
   }
 
-  // Build per-layer rail inside zoomable track (aligned 1:1 with matrix rows even at 48 layers)
+  // Build per-layer rail inside zoomable track (aligned 1:1 with matrix rows even at 48+ visits)
   layerRailTrack.innerHTML = "";
   const isDenseRail = info.n_layers >= 40;
   layerRail.classList.toggle("dense-layers", isDenseRail);
+  layerRail.classList.toggle("loop-rail", state.isLooped);
+  const loopBoundSet = new Set(
+    state.isLooped && state.loopInfo && Array.isArray(state.loopInfo.pass_boundaries)
+      ? state.loopInfo.pass_boundaries
+      : []
+  );
+  const loopStart = state.isLooped && state.loopInfo ? Number(state.loopInfo.loop_start ?? 0) : 0;
+  const railStride = state.isLooped && info.n_layers >= 44 ? 4 : 2;
   const frag = document.createDocumentFragment();
   for (let l = 0; l < info.n_layers; l++) {
     const btn = document.createElement("button");
     btn.type = "button";
-    const hideNum = isDenseRail && l % 2 !== 0 && l !== info.n_layers - 1;
-    btn.className = hideNum ? "layer-row-bar dense-hide-num" : "layer-row-bar";
+    const isBound = loopBoundSet.has(l);
+    const entry = state.isLooped ? getVisitMeta(l) : null;
+    let hideNum = false;
+    if (isDenseRail) {
+      if (state.isLooped) {
+        const nearBound =
+          !isBound &&
+          (l === 1 ||
+            l === info.n_layers - 2 ||
+            loopBoundSet.has(l + 1) ||
+            loopBoundSet.has(l + 2) ||
+            loopBoundSet.has(l - 1) ||
+            loopBoundSet.has(l - 2));
+        if (isBound || l === 0 || l === info.n_layers - 1) {
+          hideNum = false;
+        } else if (nearBound) {
+          hideNum = true;
+        } else if (entry && entry.phase === "loop") {
+          hideNum = (entry.physical_layer - loopStart) % railStride !== 0;
+        } else {
+          hideNum = l % railStride !== 0;
+        }
+      } else {
+        hideNum = l !== 0 && l !== info.n_layers - 1 && l % railStride !== 0;
+      }
+    }
+    const classes = ["layer-row-bar"];
+    if (hideNum) classes.push("dense-hide-num");
+    if (state.isLooped) {
+      if (entry) {
+        if (entry.phase === "pre") classes.push("loop-phase-pre");
+        else if (entry.phase === "post") classes.push("loop-phase-post");
+        else classes.push(`loop-pass-${(entry.pass_idx ?? 0) % 4}`);
+      }
+      if (isBound) classes.push("loop-boundary");
+    }
+    btn.className = classes.join(" ");
     btn.dataset.layer = String(l);
     const fillCls = state.isMoE ? "layer-energy-fill moe-fill" : "layer-energy-fill";
-    const labelTxt = String(l).padStart(2, "0");
+    const labelTxt = state.isLooped ? formatLayerLabel(l, true) : String(l).padStart(2, "0");
     btn.innerHTML = `<span>${labelTxt}</span><span class="${fillCls}" style="width:12%"></span>`;
     btn.addEventListener("click", () => {
       setSelectedLayer(state.selectedLayer === l ? -1 : l);
     });
+    if (state.isLooped) {
+      btn.addEventListener("mouseenter", () => {
+        syncRailSiblingHighlights(l);
+      });
+      btn.addEventListener("mouseleave", () => {
+        syncRailSiblingHighlights(-1);
+      });
+    }
     frag.appendChild(btn);
   }
   layerRailTrack.appendChild(frag);
+  if (state.isLooped) {
+    renderLoopInspector(null);
+  }
+  if (isDepthChange) {
+    syncPrimaryCanvasVisibility();
+  }
   syncLayerRailViewport();
 }
 
@@ -1335,6 +1587,7 @@ function setSelectedLayer(layer) {
   for (const el of layerRailTrack.children) {
     el.classList.toggle("selected", Number(el.dataset.layer) === layer);
   }
+  syncRailSiblingHighlights(-1);
   neuronRenderer.render();
   moeRenderer.render();
   lensRenderer.render();
@@ -1346,6 +1599,9 @@ function setSelectedLayer(layer) {
   if (state.viewIndex >= 0 && state.frames[state.viewIndex]) {
     const curFrame = state.frames[state.viewIndex];
     renderLogits(curFrame);
+    if (state.isLooped) {
+      renderLoopInspector(curFrame);
+    }
     if (state.isMoE && state.source !== "sae") {
       renderMoEInspector(curFrame);
     }
@@ -1355,41 +1611,73 @@ function setSelectedLayer(layer) {
 function computePinnedExpertHits(pinned) {
   const hits = new Set();
   if (!pinned) return hits;
-  const { layer, expert } = pinned;
+  const expert = pinned.expert;
+  const visits = resolvePinnedVisits(pinned);
   for (const f of state.frames) {
     const moe = f.meta && f.meta.moe;
-    if (!moe || !isMoELayer(moe, layer)) continue;
-    const row = moe.topk_indices && moe.topk_indices[layer];
-    if (!row || !row.length) continue;
-    if (row.includes(expert)) {
-      hits.add(f.meta.token_index);
+    if (!moe || !moe.topk_indices) continue;
+    for (const v of visits) {
+      if (!isMoELayer(moe, v)) continue;
+      const row = moe.topk_indices[v];
+      if (row && row.length && row.includes(expert)) {
+        hits.add(f.meta.token_index);
+        break;
+      }
     }
   }
   return hits;
 }
 
+function formatPinnedExpertTag(pinned) {
+  if (!pinned) return "";
+  const visits = resolvePinnedVisits(pinned);
+  if (state.isLooped && visits.length > 1) {
+    const entry = getVisitMeta(pinned.layer);
+    const phys = entry ? entry.physical_layer : pinned.layer;
+    return `L${String(phys).padStart(2, "0")}·AllP·E${String(pinned.expert).padStart(3, "0")}`;
+  }
+  return `${formatLayerLabel(pinned.layer)}·E${String(pinned.expert).padStart(3, "0")}`;
+}
+
 function setPinnedExpert(pinned, syncLayer = false) {
-  state.pinnedExpert = pinned;
-  moeRenderer.pinnedExpert = pinned;
+  let normalized = null;
   if (pinned) {
+    const siblings = state.isLooped ? getSiblingVisits(pinned.layer) : [pinned.layer];
+    const hasSiblings = state.isLooped && siblings.length > 1;
+    const visits = hasSiblings && state.pinScope === "physical" ? siblings : [pinned.layer];
+    normalized = { layer: pinned.layer, expert: pinned.expert, visits };
+  }
+  state.pinnedExpert = normalized;
+  moeRenderer.pinnedExpert = normalized;
+  if (normalized) {
     state.pinnedSaeFeature = null;
     saeRenderer.pinnedFeature = null;
   }
-  state.pinnedTokenSet = computePinnedExpertHits(pinned);
+  state.pinnedTokenSet = computePinnedExpertHits(normalized);
 
-  if (pinned) {
+  if (normalized) {
     const total = Math.max(1, state.frames.length);
     const count = state.pinnedTokenSet.size;
     const pct = ((100.0 * count) / total).toFixed(0);
-    pinnedExpertLabel.textContent =
-      `L${String(pinned.layer).padStart(2, "0")}·E${String(pinned.expert).padStart(3, "0")} · ${count}/${total} tok (${pct}%)`;
+    const tag = formatPinnedExpertTag(normalized);
+    pinnedExpertLabel.textContent = `${tag} · ${count}/${total} tok (${pct}%)`;
     pinnedExpertBar.classList.remove("hidden");
-    transcriptHint.textContent = `Highlighted: L${String(pinned.layer).padStart(2, "0")}·E${pinned.expert} (${count} hits)`;
+    if (btnPinScope) {
+      const hasSiblings = state.isLooped && getSiblingVisits(normalized.layer).length > 1;
+      btnPinScope.classList.toggle("hidden", !hasSiblings);
+      btnPinScope.textContent = state.pinScope === "physical" ? "All Passes" : "This Visit";
+      btnPinScope.title =
+        state.pinScope === "physical"
+          ? "Pinned physical layer across all loop passes — click to pin only this pass visit"
+          : "Pinned this pass visit only — click to pin physical layer across all passes";
+    }
+    transcriptHint.textContent = `Highlighted: ${tag} (${count} hits)`;
     if (syncLayer) {
-      setSelectedLayer(pinned.layer);
+      setSelectedLayer(normalized.layer);
     }
   } else if (state.pinnedSaeFeature === null) {
     pinnedExpertBar.classList.add("hidden");
+    if (btnPinScope) btnPinScope.classList.add("hidden");
     transcriptHint.textContent = "Click any token to inspect";
   }
 
@@ -1449,9 +1737,11 @@ function setPinnedSaeFeature(featureId, label = "") {
     const shortLbl = resolveSaeLabel(nextId, label).slice(0, 30);
     pinnedExpertLabel.textContent = `SAE #${nextId} (${shortLbl}) · ${count}/${total} tok (${pct}%)`;
     pinnedExpertBar.classList.remove("hidden");
+    if (btnPinScope) btnPinScope.classList.add("hidden");
     transcriptHint.textContent = `Highlighted: SAE #${nextId} (${count} hits)`;
   } else if (!state.pinnedExpert) {
     pinnedExpertBar.classList.add("hidden");
+    if (btnPinScope) btnPinScope.classList.add("hidden");
     transcriptHint.textContent = "Click any token to inspect";
   }
 
@@ -1473,7 +1763,12 @@ function setHeadMode(mode) {
 }
 
 function updateAttnScopeLabel() {
-  const lStr = state.selectedLayer >= 0 ? `Layer L${String(state.selectedLayer).padStart(2, "0")}` : "All Layers";
+  const lStr =
+    state.selectedLayer >= 0
+      ? `${state.isLooped ? "Visit" : "Layer"} ${formatLayerLabel(state.selectedLayer)}`
+      : state.isLooped
+        ? "All Visits"
+        : "All Layers";
   const hStr =
     typeof state.headMode === "number"
       ? `Head H${String(state.headMode).padStart(2, "0")}`
@@ -1495,6 +1790,11 @@ function updateAttnScopeLabel() {
 function updateLayerRail(frame) {
   const m = frame.meta;
   const bars = layerRailTrack.children;
+  const loopGate = m.loop && Array.isArray(m.loop.visit_gate_open) ? m.loop.visit_gate_open : null;
+  const gateNote = (i) =>
+    loopGate && loopGate[i] !== undefined && loopGate[i] > 0.001
+      ? `, Gate=${Number(loopGate[i]).toFixed(2)}`
+      : "";
 
   if (state.source === "logit_lens" && m.logit_lens) {
     const lens = m.logit_lens;
@@ -1518,7 +1818,7 @@ function updateLayerRail(frame) {
       const top1 = topToks[i] && topToks[i].length ? formatLensToken(topToks[i][0]) : "—";
       const top1P = topProbs[i] && topProbs[i].length ? `${(topProbs[i][0] * 100).toFixed(1)}%` : "";
       bars[i].title =
-        `Layer L${i}: Top-1="${top1}" (${top1P}), Target rank #${tRanks[i] ?? "?"} (${(pTgt * 100).toFixed(1)}%), H=${(ents[i] ?? 0).toFixed(2)}`;
+        `${formatLayerLabel(i)}: Top-1="${top1}" (${top1P}), Target rank #${tRanks[i] ?? "?"} (${(pTgt * 100).toFixed(1)}%), H=${(ents[i] ?? 0).toFixed(2)}${gateNote(i)}`;
     }
     return;
   }
@@ -1544,7 +1844,7 @@ function updateLayerRail(frame) {
           fill.classList.remove("lens-fill", "moe-fill");
           fill.style.width = "0%";
         }
-        bars[i].title = `Layer L${i}: Dense MLP (no MoE routing)`;
+        bars[i].title = `${formatLayerLabel(i)}: Dense MLP (no MoE routing)`;
         continue;
       }
       bars[i].classList.remove("dense-layer");
@@ -1560,7 +1860,7 @@ function updateLayerRail(frame) {
       const wRow = topkW[i] || [];
       const topE = idRow.length ? `E${idRow[0]}` : "—";
       const topW = wRow.length ? formatMoEWeight(wRow[0], moe, wRow) : "";
-      bars[i].title = `Layer L${i}: Entropy=${hVal.toFixed(2)}, Drift=${Math.round(tVal * 100)}%, Top-1=${topE} (${topW})`;
+      bars[i].title = `${formatLayerLabel(i)}: Entropy=${hVal.toFixed(2)}, Drift=${Math.round(tVal * 100)}%, Top-1=${topE} (${topW})${gateNote(i)}`;
     }
     return;
   }
@@ -1583,7 +1883,7 @@ function updateLayerRail(frame) {
       fill.style.width = `${pct}%`;
     }
     const saeNote = saeLayer >= 0 && i === saeLayer ? " · [SAE HOOKED]" : "";
-    bars[i].title = `Layer L${i}: L2=${layerStats[i].l2}, peak=${layerStats[i].peak}, active=${layerStats[i].active_pct}%${saeNote}`;
+    bars[i].title = `${formatLayerLabel(i)}: L2=${layerStats[i].l2}, peak=${layerStats[i].peak}, active=${layerStats[i].active_pct}%${gateNote(i)}${saeNote}`;
   }
 }
 
@@ -1637,8 +1937,9 @@ function renderLogits(frame) {
     const probs = lens.topk_probs[selL] || [];
     const ids = lens.topk_ids[selL] || [];
     items = toks.map((t, idx) => ({ id: ids[idx], text: t, prob: probs[idx] }));
-    logitsPanelTitle.textContent = `LAYER L${String(selL).padStart(2, "0")} LOGIT LENS`;
-    logitsLensPill.textContent = `L${String(selL).padStart(2, "0")} · Show Final`;
+    const selTag = formatLayerLabel(selL);
+    logitsPanelTitle.textContent = `${selTag} LOGIT LENS`;
+    logitsLensPill.textContent = `${selTag} · Show Final`;
     logitsLensPill.classList.remove("hidden");
     logitsLensPill.classList.add("layer-active");
     logitsHint.textContent = `Rank #${lens.target_ranks[selL]}`;
@@ -1648,8 +1949,8 @@ function renderLogits(frame) {
     if (lens) {
       const cL = lens.crystallize_layer ?? (lens.target_probs ? lens.target_probs.length - 1 : 0);
       logitsLensPill.textContent = hasLayerLens
-        ? `Final · Show L${String(selL).padStart(2, "0")}`
-        : `★ Lock L${String(cL).padStart(2, "0")}`;
+        ? `Final · Show ${formatLayerLabel(selL)}`
+        : `★ Lock ${formatLayerLabel(cL)}`;
       logitsLensPill.classList.remove("hidden");
       logitsHint.textContent = sampledDiffers ? `Sampled #${sampled.rank}` : "Top 5";
     } else {
@@ -1732,15 +2033,134 @@ function renderLogits(frame) {
     const tgtLabel = formatLensToken(lens.target_text);
     if (hasLayerLens) {
       const pL = Math.round((lens.target_probs[selL] || 0) * 100);
-      lensSparklineMeta.textContent = `L${selL} #${lens.target_ranks[selL]} (${pL}%) · ★ L${cL}`;
+      lensSparklineMeta.textContent = `${formatLayerLabel(selL)} #${lens.target_ranks[selL]} (${pL}%) · ★ ${formatLayerLabel(cL)}`;
     } else {
       const pFinal = Math.round((lens.target_probs[lens.target_probs.length - 1] || 0) * 100);
-      lensSparklineMeta.textContent = `"${tgtLabel}" · ★ L${cL} (${pFinal}%)`;
+      lensSparklineMeta.textContent = `"${tgtLabel}" · ★ ${formatLayerLabel(cL)} (${pFinal}%)`;
     }
-    drawLensSparkline(lensSparkline, lens, selL);
+    drawLensSparkline(lensSparkline, lens, selL, state.isLooped ? state.loopInfo : null);
   } else {
     lensSparklineWrap.classList.add("hidden");
   }
+}
+
+function renderLoopInspector(frame) {
+  if (!panelLoopDynamics || !loopPassesList) return;
+  if (!state.isLooped) {
+    panelLoopDynamics.classList.add("hidden");
+    return;
+  }
+  panelLoopDynamics.classList.remove("hidden");
+
+  const loop = frame && frame.meta && frame.meta.loop ? frame.meta.loop : null;
+  if (!loop) {
+    loopPassesList.innerHTML =
+      '<div class="placeholder-note" style="padding:4px 2px;">Press <strong>Generate</strong> to inspect pass-by-pass Coda Lens &amp; message gates.</div>';
+    return;
+  }
+
+  const numPasses = Number(loop.num_passes || state.loopPasses || 1);
+  const frameMode = loop.coda_lens_mode || state.codaLensMode;
+  if (loopPanelHint) {
+    const modeTag =
+      frameMode !== state.codaLensMode
+        ? `${codaModeDisplayLabel(frameMode)} → ${codaModeDisplayLabel(state.codaLensMode)}`
+        : `${numPasses}P · ${codaModeDisplayLabel(frameMode)}`;
+    loopPanelHint.textContent = modeTag;
+  }
+
+  const codaList = Array.isArray(loop.coda_lens) ? loop.coda_lens : [];
+  const turnovers = Array.isArray(loop.pass_expert_turnover) ? loop.pass_expert_turnover : [];
+  const cosines = Array.isArray(loop.pass_residual_cosine) ? loop.pass_residual_cosine : [];
+  const gates = Array.isArray(loop.pass_gate_open) ? loop.pass_gate_open : [];
+  const forgets = Array.isArray(loop.pass_forget_mean) ? loop.pass_forget_mean : [];
+  const endVisits =
+    state.loopInfo && Array.isArray(state.loopInfo.pass_end_visits)
+      ? state.loopInfo.pass_end_visits
+      : [];
+
+  loopPassesList.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  for (let p = 0; p < numPasses; p++) {
+    const coda = codaList.find((c) => Number(c.pass_idx) === p) || codaList[p] || null;
+    const prevCoda = p > 0 ? codaList.find((c) => Number(c.pass_idx) === p - 1) || codaList[p - 1] || null : null;
+    const visitEnd =
+      coda && typeof coda.visit === "number"
+        ? coda.visit
+        : endVisits[p] !== undefined
+          ? endVisits[p]
+          : -1;
+    const turnover = Number(turnovers[p] ?? 0);
+    const cosine = Number(cosines[p] ?? 1.0);
+    const gateOpen = Number(gates[p] ?? 0);
+    const forgetMean = Number(forgets[p] ?? 0);
+
+    const topTokRaw = coda && Array.isArray(coda.top_tokens) && coda.top_tokens.length ? coda.top_tokens[0] : null;
+    const topTok = topTokRaw !== null ? formatLensToken(topTokRaw) : "—";
+    const topProb = coda && Array.isArray(coda.top_probs) && coda.top_probs.length ? Number(coda.top_probs[0] || 0) : 0;
+    const isLocked = Boolean(coda && coda.target_rank === 1);
+    const flipped = Boolean(
+      prevCoda &&
+        coda &&
+        Array.isArray(prevCoda.top_ids) &&
+        Array.isArray(coda.top_ids) &&
+        prevCoda.top_ids.length > 0 &&
+        coda.top_ids.length > 0 &&
+        prevCoda.top_ids[0] !== coda.top_ids[0]
+    );
+
+    const card = document.createElement("button");
+    card.type = "button";
+    const isSelected = visitEnd >= 0 && state.selectedLayer === visitEnd;
+    card.className = `loop-pass-card pass-${p % 4}${isSelected ? " selected" : ""}`;
+    card.dataset.passIdx = String(p);
+    if (visitEnd >= 0) card.dataset.visit = String(visitEnd);
+
+    const endTag = visitEnd >= 0 ? ` · ${formatLayerLabel(visitEnd)}` : "";
+    const turnPct = Math.max(0, Math.min(100, Math.round(turnover * 100)));
+    const cosPct = Math.max(0, Math.min(100, Math.round(Math.max(0, cosine) * 100)));
+    const gatePct = Math.max(0, Math.min(100, Math.round(gateOpen * 100)));
+    const flipHtml = flipped ? '<span class="loop-coda-flip" title="Top-1 shifted from prior pass">→</span>' : "";
+    const tokCls = isLocked ? "loop-coda-tok locked" : "loop-coda-tok";
+
+    card.innerHTML = `
+      <div class="loop-pass-top">
+        <span class="loop-pass-badge">P${p + 1}${escapeHtml(endTag)}</span>
+        <span class="loop-coda-pred">
+          ${flipHtml}<span class="${tokCls}"></span>
+          <span class="loop-coda-prob">${Math.round(topProb * 100)}%</span>
+        </span>
+      </div>
+      <div class="loop-pass-metrics">
+        <div class="loop-metric-cell">
+          <div class="loop-metric-head"><span>MoE Δ</span><strong>${p === 0 ? "base" : `${turnPct}%`}</strong></div>
+          <div class="loop-mini-track"><div class="loop-mini-fill turn" style="width:${p === 0 ? 0 : turnPct}%"></div></div>
+        </div>
+        <div class="loop-metric-cell">
+          <div class="loop-metric-head"><span>Cos</span><strong>${p === 0 ? "1.00" : cosine.toFixed(2)}</strong></div>
+          <div class="loop-mini-track"><div class="loop-mini-fill cos" style="width:${p === 0 ? 100 : cosPct}%"></div></div>
+        </div>
+        <div class="loop-metric-cell">
+          <div class="loop-metric-head"><span>Gate</span><strong>${p === 0 ? "off" : gateOpen.toFixed(2)}</strong></div>
+          <div class="loop-mini-track"><div class="loop-mini-fill gate" style="width:${p === 0 ? 0 : gatePct}%"></div></div>
+        </div>
+      </div>
+    `;
+    const tokEl = card.querySelector(".loop-coda-tok");
+    if (tokEl) tokEl.textContent = topTok;
+    card.title =
+      `Pass ${p + 1} (${visitEnd >= 0 ? formatLayerLabel(visitEnd) : "?"}) · ` +
+      `Coda (${coda && coda.mode ? coda.mode : frameMode}): Top-1 "${topTok}" (${(topProb * 100).toFixed(1)}%), ` +
+      `Target #${coda && coda.target_rank ? coda.target_rank : "?"}, Forget=${forgetMean.toFixed(2)} — click to solo`;
+
+    card.addEventListener("click", () => {
+      if (visitEnd >= 0) {
+        setSelectedLayer(state.selectedLayer === visitEnd ? -1 : visitEnd);
+      }
+    });
+    frag.appendChild(card);
+  }
+  loopPassesList.appendChild(frag);
 }
 
 function renderTopSpikes(topNeurons, normMode) {
@@ -1755,7 +2175,7 @@ function renderTopSpikes(topNeurons, normMode) {
     const isPos = val >= 0;
     const suffix = normMode === "delta" ? "σ" : "";
     btn.innerHTML = `
-      <span class="spike-id">L${String(item.layer).padStart(2, "0")} · N${item.neuron}</span>
+      <span class="spike-id">${escapeHtml(formatLayerLabel(item.layer))} · N${item.neuron}</span>
       <span class="${isPos ? "spike-pos" : "spike-neg"}">${isPos ? "+" : ""}${val.toFixed(2)}${suffix}</span>
     `;
     btn.addEventListener("click", () => {
@@ -1787,11 +2207,12 @@ function renderMoEInspector(frame) {
   const selIsDense = selLayer >= 0 && !isMoELayer(moe, selLayer);
 
   if (selIsDense) {
-    moeEntropyVal.textContent = `Dense (L${selLayer})`;
+    const selTag = formatLayerLabel(selLayer, false, false);
+    moeEntropyVal.textContent = `Dense (${selTag})`;
     moeEntropyBar.style.width = "0%";
     moeTurnoverVal.textContent = "—";
     moeTurnoverBar.style.width = "0%";
-    statMoe.textContent = `L${selLayer} · Dense MLP`;
+    statMoe.textContent = `${selTag} · Dense MLP`;
   } else {
     const ent =
       selLayer >= 0 && moe.layer_entropy && moe.layer_entropy[selLayer] !== undefined
@@ -1802,7 +2223,7 @@ function renderMoEInspector(frame) {
         ? moe.layer_turnover[selLayer]
         : moe.mean_turnover ?? 0;
 
-    moeEntropyVal.textContent = `${ent.toFixed(2)}${selLayer >= 0 ? ` (L${selLayer})` : ""}`;
+    moeEntropyVal.textContent = `${ent.toFixed(2)}${selLayer >= 0 ? ` (${formatLayerLabel(selLayer, false, false)})` : ""}`;
     moeEntropyBar.style.width = `${Math.round(ent * 100)}%`;
     moeTurnoverVal.textContent = `${Math.round(turn * 100)}%`;
     moeTurnoverBar.style.width = `${Math.round(turn * 100)}%`;
@@ -1825,7 +2246,7 @@ function renderMoEInspector(frame) {
       const note = document.createElement("div");
       note.className = "placeholder-note";
       note.style.padding = "8px 4px";
-      note.textContent = `Layer L${targetL} is a dense MLP layer (no MoE routing).`;
+      note.textContent = `${formatLayerLabel(targetL)} is a dense MLP layer (no MoE routing).`;
       spikesList.appendChild(note);
       return;
     }
@@ -1836,7 +2257,7 @@ function renderMoEInspector(frame) {
       const note = document.createElement("div");
       note.className = "placeholder-note";
       note.style.padding = "8px 4px";
-      note.textContent = `No routed experts recorded for Layer L${targetL}.`;
+      note.textContent = `No routed experts recorded for ${formatLayerLabel(targetL)}.`;
       spikesList.appendChild(note);
       return;
     }
@@ -1851,15 +2272,15 @@ function renderMoEInspector(frame) {
       const w = ws[k] || 0;
       const isPinned =
         state.pinnedExpert &&
-        state.pinnedExpert.layer === targetL &&
-        state.pinnedExpert.expert === e;
+        state.pinnedExpert.expert === e &&
+        resolvePinnedVisits(state.pinnedExpert).includes(targetL);
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = `expert-row${isPinned ? " pinned" : ""}`;
       const barPct = Math.max(4, Math.min(100, Math.round((w / maxW) * 100)));
       const formattedW = formatMoEWeight(w, moe, ws);
       btn.innerHTML = `
-        <span class="spike-id">L${String(targetL).padStart(2, "0")}·E${String(e).padStart(3, "0")}</span>
+        <span class="spike-id">${escapeHtml(formatLayerLabel(targetL))}·E${String(e).padStart(3, "0")}</span>
         <div class="expert-bar-bg"><div class="expert-bar-fill" style="width:${barPct}%"></div></div>
         <span class="expert-val">${formattedW}</span>
       `;
@@ -1883,18 +2304,19 @@ function renderMoEInspector(frame) {
   for (const item of hot.slice(0, 12)) {
     const isPinned =
       state.pinnedExpert &&
-      state.pinnedExpert.layer === item.layer &&
-      state.pinnedExpert.expert === item.expert;
+      state.pinnedExpert.expert === item.expert &&
+      resolvePinnedVisits(state.pinnedExpert).includes(item.layer);
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = `expert-row${isPinned ? " pinned" : ""}`;
     const barPct = Math.max(5, Math.min(100, Math.round((item.pct / maxPct) * 100)));
+    const lTag = formatLayerLabel(item.layer);
     btn.innerHTML = `
-      <span class="spike-id">L${String(item.layer).padStart(2, "0")}·E${String(item.expert).padStart(3, "0")}</span>
+      <span class="spike-id">${escapeHtml(lTag)}·E${String(item.expert).padStart(3, "0")}</span>
       <div class="expert-bar-bg"><div class="expert-bar-fill" style="width:${barPct}%"></div></div>
       <span class="expert-val">${item.count}× (${Math.round(item.pct)}%)</span>
     `;
-    btn.title = `Click to highlight every token routed through Layer ${item.layer} Expert ${item.expert}`;
+    btn.title = `Click to highlight every token routed through ${lTag} Expert ${item.expert}`;
     btn.addEventListener("click", () => {
       if (isPinned) {
         setPinnedExpert(null);
@@ -1920,12 +2342,14 @@ function renderTranscript(activeTokenIndex) {
 
   for (let i = genStart; i < state.allTokens.length; i++) {
     const tok = state.allTokens[i];
-    if (tok.includes("<think>")) inThink = true;
+    if (tok.includes("<think>") || tok.includes("<|content_thinking|>")) inThink = true;
+    const isSpecial = /^<\|[^|]+\|>$/.test(tok.trim());
+    if (tok.includes("<|content_text|>") || tok.includes("<|end_message|>")) inThink = false;
     const span = document.createElement("span");
     const isHit = state.pinnedTokenSet.has(i);
     span.className =
       `tx-tok${i === activeTokenIndex ? " active" : ""}` +
-      `${inThink ? " tx-think" : ""}` +
+      `${isSpecial ? " tx-special" : inThink ? " tx-think" : ""}` +
       `${isHit ? " tx-expert-hit" : ""}`;
     span.textContent = tok;
     span.addEventListener("click", () => {
@@ -2135,7 +2559,7 @@ function showFrameAt(index, autoScroll = true, opts = {}) {
       const count = state.pinnedTokenSet.size;
       const total = Math.max(1, state.frames.length);
       pinnedExpertLabel.textContent =
-        `L${String(state.pinnedExpert.layer).padStart(2, "0")}·E${String(state.pinnedExpert.expert).padStart(3, "0")} · ` +
+        `${formatPinnedExpertTag(state.pinnedExpert)} · ` +
         `${count}/${total} tok (${Math.round((100 * count) / total)}%)`;
       attnRenderer.setHighlightedTokens(state.pinnedTokenSet);
     }
@@ -2161,6 +2585,7 @@ function showFrameAt(index, autoScroll = true, opts = {}) {
   }
 
   // Format primary header dimensions label honestly from the displayed frame's actual metadata
+  const depthUnit = state.isLooped ? "V" : "L";
   if (state.source === "sae") {
     if (m.sae) {
       const fvePct = typeof m.sae.fve === "number" ? `${(m.sae.fve * 100).toFixed(1)}%` : "—";
@@ -2177,16 +2602,23 @@ function showFrameAt(index, autoScroll = true, opts = {}) {
   } else if (state.source === "logit_lens") {
     if (m.logit_lens) {
       const tgt = formatLensToken(m.logit_lens.target_text);
-      const cL = String(m.logit_lens.crystallize_layer ?? m.n_layers - 1).padStart(2, "0");
+      const cIdx = m.logit_lens.crystallize_layer ?? m.n_layers - 1;
       const modeTag = state.lensDisplay === "grid" ? `${state.frames.length} TOK` : "CASCADE";
-      neuronDimsLabel.textContent = `${m.n_layers}L · ${modeTag} · Target "${tgt}" · ★ Lock L${cL}`;
+      const capturedCoda = (m.loop && m.loop.coda_lens_mode) || m.logit_lens.lens_mode || state.codaLensMode;
+      const codaCue =
+        state.isLooped || state.hasBlockAttnRes
+          ? capturedCoda !== state.codaLensMode
+            ? ` · ${codaModeDisplayLabel(capturedCoda).toUpperCase()} → ${codaModeDisplayLabel(state.codaLensMode).toUpperCase()}`
+            : ` · ${codaModeDisplayLabel(capturedCoda).toUpperCase()}`
+          : "";
+      neuronDimsLabel.textContent = `${m.n_layers}${depthUnit} · ${modeTag}${codaCue} · Target "${tgt}" · ★ Lock ${formatLayerLabel(cIdx)}`;
     } else {
-      neuronDimsLabel.textContent = `${m.n_layers}L · LOGIT LENS UNAVAILABLE FOR THIS FRAME`;
+      neuronDimsLabel.textContent = `${m.n_layers}${depthUnit} · LOGIT LENS UNAVAILABLE FOR THIS FRAME`;
     }
   } else if (state.isMoE && state.source === "experts" && m.moe) {
     const modeStr = state.moeDisplay === "heatmap" ? "SESSION HEATMAP" : `TOP-${m.moe.top_k} LIVE`;
     const regStr = m.moe.regime ? ` · ${m.moe.regime.toUpperCase()}` : "";
-    neuronDimsLabel.textContent = `${m.n_layers}L × ${m.moe.n_experts}E · ${modeStr}${regStr}`;
+    neuronDimsLabel.textContent = `${m.n_layers}${depthUnit} × ${m.moe.n_experts}E · ${modeStr}${regStr}`;
   } else {
     const nextDiffers = state.source !== capturedSrc || state.normMode !== capturedNorm;
     const pendingCue = nextDiffers
@@ -2202,7 +2634,7 @@ function showFrameAt(index, autoScroll = true, opts = {}) {
       m.steering && m.steering.active_count > 0 ? ` · STEERED (${m.steering.active_count}N)` : "";
     const sceneCue = m.art_scene ? ` · ${m.art_scene}` : "";
     neuronDimsLabel.textContent =
-      `${m.n_layers}L × ${m.n_neurons.toLocaleString()}N · ${capturedSrc.toUpperCase()} (${capturedNorm})${topoCue}${steerCue}${sceneCue}${pendingCue}`;
+      `${m.n_layers}${depthUnit} × ${m.n_neurons.toLocaleString()}N · ${capturedSrc.toUpperCase()} (${capturedNorm})${topoCue}${steerCue}${sceneCue}${pendingCue}`;
   }
 
   syncSourceAndNormButtons(frame);
@@ -2230,6 +2662,9 @@ function showFrameAt(index, autoScroll = true, opts = {}) {
   attnRenderer.setFrame(frame, autoScroll);
   updateAttnScopeLabel();
   renderLogits(frame);
+  if (state.isLooped) {
+    renderLoopInspector(frame);
+  }
   if (state.source === "sae") {
     renderSAEInspector(frame);
   } else if (state.isMoE && m.moe) {
@@ -2819,6 +3254,18 @@ function connectWebSocket() {
         updateTransportButtons();
       }
     } else if (msg.type === "session_start") {
+      if (msg.model) {
+        const curPasses =
+          state.modelInfo && state.modelInfo.loop ? state.modelInfo.loop.loop_num_passes : null;
+        const nextPasses = msg.model.loop ? msg.model.loop.loop_num_passes : null;
+        if (
+          !state.modelInfo ||
+          state.modelInfo.n_layers !== msg.model.n_layers ||
+          curPasses !== nextPasses
+        ) {
+          populateModelSelectors(msg.model);
+        }
+      }
       state.streaming = true;
       state.stopPending = false;
       state.paused = false;
@@ -2853,6 +3300,9 @@ function connectWebSocket() {
       syncSourceAndNormButtons(null);
       setPinnedExpert(null);
       setPinnedSaeFeature(null);
+      if (state.isLooped) {
+        renderLoopInspector(null);
+      }
       attnRenderer.setPromptTokens(state.promptTokens);
       updateAttnScopeLabel();
       setConnStatus("streaming", "Streaming");
@@ -2905,15 +3355,20 @@ function triggerGenerate() {
   const prompt = promptInput.value.trim();
   if (!prompt) return;
   state.stopPending = false;
-  sendJson({
+  const payload = {
     type: "generate",
     prompt,
     max_new_tokens: state.isArt ? 320 : 128,
     source: state.source,
     norm_mode: state.normMode,
     logit_lens: state.hasLogitLens,
+    coda_lens_mode: state.codaLensMode,
     max_tps: state.maxTps,
-  });
+  };
+  if (state.isLooped && state.loopInfo && state.loopInfo.can_change_passes && state.loopPasses > 0) {
+    payload.loop_passes = state.loopPasses;
+  }
+  sendJson(payload);
 }
 
 // Event bindings
@@ -2939,6 +3394,19 @@ btnStop.addEventListener("click", () => {
 });
 btnPause.addEventListener("click", () => sendJson({ type: state.paused ? "resume" : "pause" }));
 btnStep.addEventListener("click", () => sendJson({ type: "step" }));
+
+if (loopPassesSelect) {
+  loopPassesSelect.addEventListener("change", () => {
+    const nextP = Math.max(1, Math.min(8, Number(loopPassesSelect.value) || 3));
+    state.loopPasses = nextP;
+    if (loopPanelHint && state.modelInfo && state.isLooped) {
+      const nPhys = state.modelInfo.n_physical_layers || state.modelInfo.n_layers;
+      const curP = (state.loopInfo && state.loopInfo.loop_num_passes) || nextP;
+      loopPanelHint.textContent =
+        nextP !== curP ? `${curP}P → ${nextP}P (next Gen)` : `${nextP}P · ${nPhys}L`;
+    }
+  });
+}
 
 speedSelect.addEventListener("change", () => {
   state.maxTps = Number(speedSelect.value);
@@ -3116,6 +3584,20 @@ lensMetricSelect.addEventListener("change", () => {
   lensRenderer.render();
 });
 
+if (codaLensSelect) {
+  codaLensSelect.addEventListener("change", () => {
+    setCodaLensMode(codaLensSelect.value, true);
+  });
+}
+
+if (btnLoopCodaMode) {
+  btnLoopCodaMode.addEventListener("click", () => {
+    const order = ["full_coda", "block_final", "raw"];
+    const nextIdx = (order.indexOf(state.codaLensMode) + 1) % order.length;
+    setCodaLensMode(order[nextIdx], true);
+  });
+}
+
 logitsLensPill.addEventListener("click", () => {
   if (state.selectedLayer >= 0) {
     state.logitsFollowLayer = !state.logitsFollowLayer;
@@ -3152,6 +3634,18 @@ document.querySelectorAll("[data-moe-tab]").forEach((btn) => {
     }
   });
 });
+
+if (btnPinScope) {
+  btnPinScope.addEventListener("click", () => {
+    state.pinScope = state.pinScope === "physical" ? "visit" : "physical";
+    if (state.pinnedExpert) {
+      setPinnedExpert(
+        { layer: state.pinnedExpert.layer, expert: state.pinnedExpert.expert },
+        false
+      );
+    }
+  });
+}
 
 btnClearExpert.addEventListener("click", () => {
   setPinnedExpert(null);
@@ -3428,7 +3922,7 @@ window.addEventListener("resize", () => {
   attnRenderer.resize();
   if (state.viewIndex >= 0 && state.frames[state.viewIndex]) {
     const lens = state.frames[state.viewIndex].meta.logit_lens;
-    if (lens) drawLensSparkline(lensSparkline, lens, state.selectedLayer);
+    if (lens) drawLensSparkline(lensSparkline, lens, state.selectedLayer, state.isLooped ? state.loopInfo : null);
   }
 });
 

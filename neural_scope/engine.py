@@ -38,6 +38,8 @@ class GenerationConfig:
     source: str = "mlp"        # "mlp" | "residual" | "experts" | "logit_lens" | "sae"
     norm_mode: str = "delta"   # "delta" | "raw"
     logit_lens: bool = True    # Project residual stream through norm + lm_head per layer
+    coda_lens_mode: str = "full_coda"    # "full_coda" | "block_final" | "raw"
+    loop_passes: int | None = None       # Optional pass override for variable-loop models
     max_tps: float = 0.0       # 0 = unlimited; >0 = throttle to target tokens/sec
     max_attn_tokens: int = 512
 
@@ -49,6 +51,7 @@ class LiveControls:
     source: str = "mlp"
     norm_mode: str = "delta"
     logit_lens: bool = True
+    coda_lens_mode: str = "full_coda"
     max_tps: float = 0.0
     paused: bool = False
     step_once: bool = False
@@ -162,25 +165,45 @@ def _sample_next_token(
 
 
 def _pack_attentions(attentions: tuple[Any, ...], max_attn_tokens: int) -> tuple[np.ndarray, int]:
-    """Stack last-token attention weights from all layers on GPU -> uint8 [L, H, attn_len]."""
+    """Stack last-token attention weights from all layers/visits on GPU -> uint8 [L, H, attn_len].
+
+    Handles mixed sliding-window + full-attention architectures (e.g. Inkling 2 Mini)
+    where sliding layers may have shorter KV lengths than full-attention layers.
+    """
     import torch
+    import torch.nn.functional as F
 
     # Each element: [batch=1, n_heads, q_len, kv_len]
     per_layer = [a[0, :, -1, :].float() for a in attentions]
-    stacked = torch.stack(per_layer, dim=0)  # [L, H, kv_len]
-    kv_len = int(stacked.shape[-1])
-    if kv_len > max_attn_tokens:
-        attn_offset = kv_len - max_attn_tokens
-        stacked = stacked[:, :, attn_offset:]
+    max_kv_len = max(int(p.shape[-1]) for p in per_layer)
+    if max_kv_len > max_attn_tokens:
+        attn_offset = max_kv_len - max_attn_tokens
+        target_len = max_attn_tokens
+        trimmed = [
+            p[:, -target_len:] if p.shape[-1] > target_len else p
+            for p in per_layer
+        ]
     else:
         attn_offset = 0
+        target_len = max_kv_len
+        trimmed = per_layer
 
+    dev = trimmed[0].device
+    aligned = []
+    for p in trimmed:
+        if p.device != dev:
+            p = p.to(dev)
+        if p.shape[-1] < target_len:
+            p = F.pad(p, (target_len - int(p.shape[-1]), 0), value=0.0)
+        aligned.append(p)
+
+    stacked = torch.stack(aligned, dim=0)  # [L, H, target_len]
     attn_u8 = torch.clamp(torch.round(stacked * 255.0), 0, 255).to(torch.uint8).cpu().numpy()
     return attn_u8, attn_offset
 
 
 class PyTorchInferenceEngine:
-    """Real PyTorch + Transformers engine streaming dense/MoE activations and attention arcs."""
+    """Real PyTorch + Transformers engine streaming dense/MoE/looped activations and attention arcs."""
 
     def __init__(
         self,
@@ -197,7 +220,7 @@ class PyTorchInferenceEngine:
         import transformers
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
-        from neural_scope.hooks import TransformerHookBank
+        from neural_scope.hooks import TransformerHookBank, get_text_config
 
         self.model_id = model_id
         self.device = select_device(device)
@@ -237,21 +260,55 @@ class PyTorchInferenceEngine:
                     bnb_4bit_use_double_quant=True,
                 )
 
+            # Resolve AutoModelForCausalLM vs AutoModelForImageTextToText (e.g. inkling2_loop, Gemma 3 VLM)
+            model_cls: Any = AutoModelForCausalLM
+            vlm_cls: Any | None = None
+            try:
+                from transformers import AutoConfig, AutoModelForImageTextToText
+
+                vlm_cls = AutoModelForImageTextToText
+                hf_cfg = AutoConfig.from_pretrained(model_id, trust_remote_code=False)
+                if (
+                    type(hf_cfg) not in AutoModelForCausalLM._model_mapping
+                    and type(hf_cfg) in AutoModelForImageTextToText._model_mapping
+                ):
+                    model_cls = AutoModelForImageTextToText
+            except Exception:  # noqa: BLE001
+                pass
+
             quant_tag = "4-bit NF4" if self.load_in_4bit else str(self.dtype).replace("torch.", "")
             print(
                 f"[neural-scope] Loading model {model_id} on {self.device} "
-                f"({quant_tag}, eager attention)...",
+                f"({quant_tag}, eager attention, {model_cls.__name__})...",
                 flush=True,
             )
-            if self.load_in_4bit:
-                from neural_scope.quant_moe import enable_bnb_4bit_fused_moe
 
-                with enable_bnb_4bit_fused_moe():
-                    self.model = AutoModelForCausalLM.from_pretrained(model_id, **load_kwargs)
-            else:
-                self.model = AutoModelForCausalLM.from_pretrained(model_id, **load_kwargs)
+            def _load_with_cls(cls_to_use: Any) -> Any:
+                if self.load_in_4bit:
+                    from neural_scope.quant_moe import enable_bnb_4bit_fused_moe
+
+                    with enable_bnb_4bit_fused_moe():
+                        return cls_to_use.from_pretrained(model_id, **load_kwargs)
+                loaded = cls_to_use.from_pretrained(model_id, **load_kwargs)
                 if "device_map" not in load_kwargs:
-                    self.model = self.model.to(self.device)
+                    loaded = loaded.to(self.device)
+                return loaded
+
+            try:
+                self.model = _load_with_cls(model_cls)
+            except ValueError as exc:
+                if (
+                    model_cls is AutoModelForCausalLM
+                    and vlm_cls is not None
+                    and "Unrecognized configuration class" in str(exc)
+                ):
+                    print(
+                        f"[neural-scope] Retrying {model_id} with {vlm_cls.__name__}...",
+                        flush=True,
+                    )
+                    self.model = _load_with_cls(vlm_cls)
+                else:
+                    raise
 
             if self.device == "cuda" and torch.cuda.is_available():
                 dev = torch.cuda.current_device()
@@ -277,13 +334,18 @@ class PyTorchInferenceEngine:
         fwd_params = inspect.signature(self.model.forward).parameters
         self._kv_arg_name = "cache" if "cache" in fwd_params else "past_key_values"
 
-        cfg = self.model.config
+        cfg = get_text_config(self.model)
         self.n_layers = self.hooks.n_layers
+        self.n_physical_layers = self.hooks.n_physical_layers
+        self.is_looped = self.hooks.is_looped
+        self.loop_schedule = self.hooks.loop_schedule
+        self.has_block_attn_res = self.hooks.has_block_attn_res
+        self.has_message_gates = self.hooks.has_message_gates
         self.mlp_dim = self.hooks.mlp_dim
         self.hidden_dim = self.hooks.hidden_dim
         self.n_heads = int(getattr(cfg, "num_attention_heads", getattr(cfg, "n_head", 0)))
         self.n_kv_heads = int(getattr(cfg, "num_key_value_heads", self.n_heads))
-        self.vocab_size = int(getattr(cfg, "vocab_size", 0))
+        self.vocab_size = int(getattr(cfg, "unpadded_vocab_size", getattr(cfg, "vocab_size", 0)))
         self.has_chat_template = bool(getattr(self.tokenizer, "chat_template", None))
 
         self.is_moe = self.hooks.is_moe
@@ -295,7 +357,17 @@ class PyTorchInferenceEngine:
         self._tok_cache: dict[int, str] = {}
         self._topology_cache: dict[str, dict[str, Any]] = {}
 
-        if self.is_moe:
+        if self.is_looped:
+            loop_tag = (
+                f"{self.n_physical_layers}L × {self.loop_schedule.loop_num_passes}P "
+                f"({self.n_layers}V)"
+            )
+            moe_tag = f" | {self.n_experts}E (Top-{self.moe_top_k})" if self.is_moe else ""
+            print(
+                f"[neural-scope] Ready (Looped): {loop_tag}{moe_tag} | "
+                f"{self.hidden_dim} hidden | {self.n_heads}Q/{self.n_kv_heads}KV heads on {self.device.upper()}"
+            )
+        elif self.is_moe:
             shared_str = " + shared" if self.has_shared_expert else ""
             print(
                 f"[neural-scope] Ready (MoE): {self.n_layers}L | "
@@ -308,6 +380,17 @@ class PyTorchInferenceEngine:
                 f"({self.n_layers * self.mlp_dim:,} total) | {self.hidden_dim} hidden | "
                 f"{self.n_heads}Q/{self.n_kv_heads}KV heads on {self.device.upper()}"
             )
+
+    def set_loop_passes(self, num_passes: int) -> dict[str, Any]:
+        """Update `loop_num_passes` for variable-loop models and rebuild visit schedule."""
+        if not self.is_looped or not self.loop_schedule.can_change_passes:
+            return self.info()
+        sched = self.hooks.rebuild_loop_schedule(num_passes)
+        self.loop_schedule = sched
+        self.n_layers = sched.n_layers
+        self.moe_layers = self.hooks.moe_layers
+        self._topology_cache.clear()
+        return self.info()
 
     def get_topology(self, source: str = "mlp") -> dict[str, Any]:
         """Compute (and cache) deterministic cortical weight-geometry permutation."""
@@ -338,12 +421,13 @@ class PyTorchInferenceEngine:
 
     def info(self) -> dict[str, Any]:
         sae_meta = self.sae_info()
-        return {
+        payload: dict[str, Any] = {
             "mode": "pytorch",
             "model_id": self.model_id,
             "device": self.device,
             "dtype": "nf4-4bit" if self.load_in_4bit else str(self.dtype).replace("torch.", ""),
             "n_layers": self.n_layers,
+            "n_physical_layers": self.n_physical_layers,
             "mlp_dim": self.mlp_dim,
             "hidden_dim": self.hidden_dim,
             "n_heads": self.n_heads,
@@ -355,6 +439,9 @@ class PyTorchInferenceEngine:
             "moe_top_k": self.moe_top_k,
             "has_shared_expert": self.has_shared_expert,
             "moe_layers": self.moe_layers,
+            "is_looped": self.is_looped,
+            "has_block_attn_res": self.has_block_attn_res,
+            "has_message_gates": self.has_message_gates,
             "has_logit_lens": self.has_logit_lens,
             "has_final_norm": self.hooks.has_final_norm,
             "has_topology": True,
@@ -362,6 +449,9 @@ class PyTorchInferenceEngine:
             "has_sae": sae_meta is not None,
             "sae": sae_meta,
         }
+        if self.is_looped:
+            payload["loop"] = self.loop_schedule.to_dict()
+        return payload
 
     def _encode_prompt(self, cfg: GenerationConfig) -> list[int]:
         text = cfg.prompt
@@ -402,12 +492,30 @@ class PyTorchInferenceEngine:
         ]
         return lens
 
+    def _attach_loop_coda_tokens(self, loop_meta: dict[str, Any] | None) -> dict[str, Any] | None:
+        if loop_meta is None:
+            return None
+        for entry in loop_meta.get("coda_lens") or []:
+            if "top_ids" in entry:
+                entry["top_tokens"] = [self._decode_token(int(tid)) for tid in entry["top_ids"]]
+            if "target_id" in entry:
+                entry["target_text"] = self._decode_token(int(entry["target_id"]))
+        return loop_meta
+
     async def stream_generate(
         self,
         cfg: GenerationConfig,
         controls: LiveControls,
     ) -> AsyncIterator[dict[str, Any] | ActivationFrame]:
         import torch
+
+        if (
+            self.is_looped
+            and cfg.loop_passes is not None
+            and self.loop_schedule.can_change_passes
+            and int(cfg.loop_passes) != self.loop_schedule.loop_num_passes
+        ):
+            self.set_loop_passes(int(cfg.loop_passes))
 
         self.hooks.reset_ema()
         self.hooks.set_sae_steering(controls.sae_steering)
@@ -432,6 +540,10 @@ class PyTorchInferenceEngine:
             "model": self.info(),
         }
 
+        def _extract_cache(outputs: Any) -> Any:
+            c = getattr(outputs, "cache", None)
+            return c if c is not None else getattr(outputs, "past_key_values", None)
+
         def _prefill_step():
             t0 = time.perf_counter()
             self.hooks.clear_step()
@@ -440,6 +552,12 @@ class PyTorchInferenceEngine:
             req_source = controls.source
             req_norm = "raw" if controls.norm_mode == "raw" else "delta"
             req_lens = controls.logit_lens
+            req_coda = (
+                controls.coda_lens_mode
+                if controls.coda_lens_mode in ("block_final", "full_coda", "raw")
+                else "block_final"
+            )
+            self.hooks.set_coda_capture(req_coda == "full_coda")
             input_ids = torch.tensor([prompt_ids], dtype=torch.long, device=self._input_device)
             with torch.inference_mode():
                 outputs = self.model(
@@ -454,6 +572,7 @@ class PyTorchInferenceEngine:
                     norm_mode=req_norm,
                     logit_lens=req_lens,
                     final_logits=last_logits,
+                    coda_lens_mode=req_coda,
                 )
                 attn_u8, attn_offset = _pack_attentions(outputs.attentions, cfg.max_attn_tokens)
                 next_id, top5, sampled_info = _sample_next_token(
@@ -464,7 +583,7 @@ class PyTorchInferenceEngine:
                     cfg.top_k,
                     cfg.repetition_penalty,
                 )
-                past_kv_out = outputs.past_key_values
+                past_kv_out = _extract_cache(outputs)
                 del outputs
             self.hooks.clear_step()
             dt_ms = (time.perf_counter() - t0) * 1000.0
@@ -473,6 +592,8 @@ class PyTorchInferenceEngine:
             sampled_info["text"] = self._decode_token(next_id)
             if collected.logit_lens is not None:
                 self._attach_logit_lens_tokens(collected.logit_lens)
+            if collected.loop is not None:
+                self._attach_loop_coda_tokens(collected.loop)
             return past_kv_out, collected, attn_u8, attn_offset, next_id, top5, sampled_info, steer_snap, dt_ms
 
         try:
@@ -511,6 +632,8 @@ class PyTorchInferenceEngine:
                 prefill_meta["moe"] = collected.moe
             if collected.logit_lens is not None:
                 prefill_meta["logit_lens"] = collected.logit_lens
+            if collected.loop is not None:
+                prefill_meta["loop"] = collected.loop
             if collected.sae is not None:
                 prefill_meta["sae"] = collected.sae
             if not steer_snap.is_empty:
@@ -545,6 +668,12 @@ class PyTorchInferenceEngine:
                 req_source = controls.source
                 req_norm = "raw" if controls.norm_mode == "raw" else "delta"
                 req_lens = controls.logit_lens
+                req_coda = (
+                    controls.coda_lens_mode
+                    if controls.coda_lens_mode in ("block_final", "full_coda", "raw")
+                    else "block_final"
+                )
+                self.hooks.set_coda_capture(req_coda == "full_coda")
                 inp = torch.tensor([[cur_token_id]], dtype=torch.long, device=self._input_device)
                 with torch.inference_mode():
                     fwd_kwargs = {
@@ -561,6 +690,7 @@ class PyTorchInferenceEngine:
                         norm_mode=req_norm,
                         logit_lens=req_lens,
                         final_logits=last_logits,
+                        coda_lens_mode=req_coda,
                     )
                     attn_s, offset_s = _pack_attentions(outputs.attentions, cfg.max_attn_tokens)
                     nxt_id, top5_s, sampled_s = _sample_next_token(
@@ -571,7 +701,7 @@ class PyTorchInferenceEngine:
                         cfg.top_k,
                         cfg.repetition_penalty,
                     )
-                    past_kv_s = outputs.past_key_values
+                    past_kv_s = _extract_cache(outputs)
                     del outputs
                 self.hooks.clear_step()
                 elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -580,6 +710,8 @@ class PyTorchInferenceEngine:
                 sampled_s["text"] = self._decode_token(nxt_id)
                 if collected_s.logit_lens is not None:
                     self._attach_logit_lens_tokens(collected_s.logit_lens)
+                if collected_s.loop is not None:
+                    self._attach_loop_coda_tokens(collected_s.loop)
                 return past_kv_s, collected_s, attn_s, offset_s, nxt_id, top5_s, sampled_s, snap_s, elapsed_ms
 
             ema_tps = 0.0
@@ -640,6 +772,8 @@ class PyTorchInferenceEngine:
                     frame_meta["moe"] = collected.moe
                 if collected.logit_lens is not None:
                     frame_meta["logit_lens"] = collected.logit_lens
+                if collected.loop is not None:
+                    frame_meta["loop"] = collected.loop
                 if collected.sae is not None:
                     frame_meta["sae"] = collected.sae
                 if not steer_snap.is_empty:
@@ -664,6 +798,7 @@ class PyTorchInferenceEngine:
             yield {"type": "session_end", "total_tokens": len(all_token_ids)}
         finally:
             self.hooks.clear_steering()
+            self.hooks.set_coda_capture(False)
 
 
 class _ByteTokenizer:
@@ -742,6 +877,78 @@ def build_tiny_qwen3_moe_model(
     cfg._attn_implementation = "eager"
     torch.manual_seed(42)
     model = Qwen3MoeForCausalLM(cfg)
+    model.eval()
+    return model, _ByteTokenizer()
+
+
+def build_tiny_loop_moe_model(
+    n_physical_layers: int = 8,
+    block_size: int = 2,
+    loop_start: int = 2,
+    loop_end: int = 6,
+    loop_num_passes: int = 3,
+    n_experts: int = 8,
+    top_k: int = 2,
+    hidden_size: int = 64,
+):
+    """Build a tiny real PyTorch Inkling2LoopForCausalLM (in memory) for fast loop verification.
+
+    Default topology: 8 physical layers (L0-L1 pre, L2-L5 looped x3, L6-L7 coda) -> 16 logical visits,
+    with real Attention Residuals, Message Gates, Softcapped SwiGLU MoE experts, and causal short convs.
+    """
+    import torch
+    from transformers.models.inkling2_loop import Inkling2LoopForCausalLM, Inkling2LoopTextConfig
+
+    layer_types = [
+        "hybrid" if (i + 1) % block_size == 0 else "hybrid_sliding"
+        for i in range(n_physical_layers)
+    ]
+    cfg = Inkling2LoopTextConfig(
+        vocab_size=256,
+        unpadded_vocab_size=256,
+        hidden_size=hidden_size,
+        num_hidden_layers=n_physical_layers,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=max(8, hidden_size // 4),
+        swa_num_attention_heads=4,
+        swa_num_key_value_heads=2,
+        swa_head_dim=max(8, hidden_size // 4),
+        sliding_window_size=64,
+        d_rel=4,
+        rel_extent=64,
+        layer_types=layer_types,
+        max_position_embeddings=512,
+        moe_intermediate_size=32,
+        n_routed_experts=n_experts,
+        num_experts_per_tok=top_k,
+        route_scale=8.0,
+        n_layers_per_attn_res_block=block_size,
+        loop_layer_index_start=loop_start,
+        loop_layer_index_end=loop_end,
+        loop_num_passes=loop_num_passes,
+        loop_gate_rank=16,
+        eos_token_id=2,
+        bos_token_id=1,
+    )
+    cfg._attn_implementation = "eager"
+    torch.manual_seed(42)
+    model = Inkling2LoopForCausalLM(cfg)
+    # Give message gate & block attention projections small non-zero init so gates/residuals move meaningfully in CI
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if any(
+                tag in name
+                for tag in (
+                    "message_gate_proj",
+                    "forget_gate_proj",
+                    "attention_input.query",
+                    "mlp_input.query",
+                    "final_input.query",
+                    "message_input.query",
+                )
+            ):
+                param.normal_(mean=0.0, std=0.15)
     model.eval()
     return model, _ByteTokenizer()
 
@@ -1933,6 +2140,630 @@ class DemoMoEInferenceEngine(DemoInferenceEngine):
                 neurons_u8=u8,
                 attention_u8=attn_u8,
                 router_u8=router_u8,
+            )
+
+        yield {"type": "session_end", "total_tokens": len(tokens)}
+
+
+# ---------------------------------------------------------------------------
+# Realistic Inkling-2-Mini Looped MoE Demo Engine (24L x 3P = 48V x 128E Top-8)
+# ---------------------------------------------------------------------------
+
+_DEMO_LOOP_SCRIPTS: list[tuple[str, list[tuple[str, str]]]] = [
+    (
+        "loop_reasoning",
+        [
+            ("In", "syntax"), (" **", "punct"), ("Inkling", "prose"), (" 2", "math"),
+            (" Mini", "prose"), ("**", "punct"), (",", "punct"), (" 24", "math"),
+            (" physical", "prose"), (" layers", "prose"), (" unroll", "think"), (" into", "syntax"),
+            (" 48", "math"), (" logical", "prose"), (" visits", "prose"), (":", "punct"),
+            (" L00", "math"), ("–", "punct"), ("L05", "math"), (" build", "prose"),
+            (" the", "syntax"), (" pre", "think"), ("-loop", "think"), (" state", "prose"),
+            (",", "punct"), (" then", "syntax"), (" core", "think"), (" layers", "prose"),
+            (" L06", "math"), ("–", "punct"), ("L17", "math"), (" iterate", "think"),
+            (" three", "math"), (" passes", "think"), (" via", "syntax"), (" cross", "think"),
+            ("-loop", "think"), (" message", "think"), (" gates", "think"), (".", "punct"),
+            ("\n\n", "punct"), ("Pass", "think"), (" 1", "math"), (" drafts", "prose"),
+            (" broad", "prose"), (" candidates", "prose"), (";", "punct"), (" Pass", "think"),
+            (" 2", "math"), (" opens", "prose"), (" forget", "think"), ("/", "punct"),
+            ("message", "think"), (" gates", "think"), (" and", "syntax"), (" re", "think"),
+            ("-routes", "think"), (" ~40%", "math"), (" of", "syntax"), (" Top", "prose"),
+            ("-8", "math"), (" experts", "prose"), (";", "punct"), (" Pass", "think"),
+            (" 3", "math"), (" converges", "think"), (" toward", "syntax"), (" a", "syntax"),
+            (" sharp", "prose"), (" fixed", "think"), (" point", "think"), (" before", "syntax"),
+            (" Coda", "think"), (" L18", "math"), ("–", "punct"), ("L23", "math"),
+            (" projects", "prose"), (" through", "syntax"), (" `", "code"), ("final_input", "code"),
+            ("`", "code"), (".", "punct"),
+        ],
+    ),
+    (
+        "loop_code",
+        [
+            ("```", "code"), ("python", "code"), ("\n", "code"),
+            ("def", "code"), (" message_gate", "code"), ("(", "code"), ("h", "code"),
+            (",", "code"), (" m", "code"), (",", "code"), (" f_g", "code"),
+            (",", "code"), (" m_g", "code"), ("):", "code"), ("\n", "code"),
+            ("    ", "code"), ("return", "code"), (" (", "code"), ("1", "math"),
+            (" -", "math"), (" f_g", "code"), (")", "code"), (" *", "math"),
+            (" h", "code"), (" +", "math"), (" m_g", "code"), (" *", "math"),
+            (" m", "code"), ("\n", "code"),
+            ("```", "code"), ("\n\n", "punct"),
+            ("Each", "syntax"), (" loop", "think"), (" pass", "think"), (" restarts", "prose"),
+            (" from", "syntax"), (" `", "code"), ("pre_loop", "code"), ("`", "code"),
+            (" while", "syntax"), (" injecting", "think"), (" Attention", "prose"),
+            (" Residual", "prose"), (" messages", "think"), (" from", "syntax"),
+            (" the", "syntax"), (" prior", "prose"), (" pass", "think"), (".", "punct"),
+        ],
+    ),
+]
+
+
+class DemoLoopMoEInferenceEngine(DemoMoEInferenceEngine):
+    """Zero-download Inkling-2-Mini Looped MoE simulator (24L x 3P = 48V x 128E Top-8)."""
+
+    def __init__(
+        self,
+        n_physical_layers: int = 24,
+        loop_start: int = 6,
+        loop_end: int = 18,
+        loop_num_passes: int = 3,
+        block_size: int = 6,
+        n_experts: int = 128,
+        top_k: int = 8,
+        hidden_dim: int = 2304,
+        n_heads: int = 24,
+        n_kv_heads: int = 8,
+    ) -> None:
+        from neural_scope.hooks import build_loop_schedule
+
+        self.n_physical_layers = n_physical_layers
+        self.loop_start = loop_start
+        self.loop_end = loop_end
+        self.block_size = block_size
+        self.loop_schedule = build_loop_schedule(
+            n_physical_layers,
+            loop_start=loop_start,
+            loop_end=loop_end,
+            loop_num_passes=loop_num_passes,
+            block_size=block_size,
+            can_change_passes=True,
+        )
+        super().__init__(
+            n_layers=self.loop_schedule.n_layers,
+            n_experts=n_experts,
+            top_k=top_k,
+            hidden_dim=hidden_dim,
+            n_heads=n_heads,
+            n_kv_heads=n_kv_heads,
+        )
+        self.model_id = "Inkling-2-Mini (Demo)"
+        self.is_looped = True
+        self.has_block_attn_res = True
+        self.has_message_gates = True
+
+    def set_loop_passes(self, num_passes: int) -> dict[str, Any]:
+        """Dynamically change simulated loop passes (1..4) and rebuild visit schedule."""
+        from neural_scope.hooks import build_loop_schedule
+
+        clamped = max(1, min(6, int(num_passes)))
+        self.loop_schedule = build_loop_schedule(
+            self.n_physical_layers,
+            loop_start=self.loop_start,
+            loop_end=self.loop_end,
+            loop_num_passes=clamped,
+            block_size=self.block_size,
+            can_change_passes=True,
+        )
+        self.n_layers = self.loop_schedule.n_layers
+        self.moe_layers = list(range(self.n_layers))
+        self._rebuild_demo_tables()
+        return self.info()
+
+    def _rebuild_demo_tables(self) -> None:
+        """Resize cached demo neuron & regime tables when loop_passes changes."""
+        rng = np.random.default_rng(3030)
+        self._regime_affinities = {}
+        L = self.n_layers
+        E = self.n_experts
+        K = self.moe_top_k
+        for regime, (lo_raw, hi_raw) in self.REGIME_BANDS.items():
+            lo = int(lo_raw * E / 128)
+            hi = min(E, max(lo + K, int(hi_raw * E / 128)))
+            table = np.zeros((L, E), dtype=np.float32)
+            n_clusters = max(3, min(6, K))
+            for c_idx in range(n_clusters):
+                cur_e = int(rng.integers(lo, hi))
+                for v in range(L):
+                    table[v, cur_e] += 3.4 - 0.25 * c_idx
+                    nbr = lo + ((cur_e - lo + 1) % max(1, hi - lo))
+                    table[v, nbr] += 1.5
+                    step_delta = int(rng.choice([-2, -1, 0, 0, 1, 2]))
+                    cur_e = lo + ((cur_e - lo + step_delta) % max(1, hi - lo))
+            for v in range(L):
+                anchor_e = (v * 7 + (hash(regime) & 0x1F)) % E
+                table[v, anchor_e] += 1.4
+            self._regime_affinities[regime] = table
+
+        # Re-initialize DemoInferenceEngine per-layer arrays to match new visit count L
+        self._layer_phase = np.linspace(0.0, 2.0 * math.pi, L, dtype=np.float32)
+        perm_rng = np.random.default_rng(7777)
+        self._sim_perm_mlp = np.vstack(
+            [perm_rng.permutation(self.mlp_dim).astype(np.int32) for _ in range(L)]
+        )
+        self._sim_perm_res = np.broadcast_to(
+            self._sim_perm_res_shared[None, :], (L, self.hidden_dim)
+        ).copy()
+        if self._demo_sae is not None:
+            self._demo_sae.layer = min(self._demo_sae.layer, max(0, L - 1))
+
+    def info(self) -> dict[str, Any]:
+        base = super().info()
+        base.update(
+            {
+                "mode": "demo-loop",
+                "model_id": self.model_id,
+                "device": "sim-loop",
+                "n_physical_layers": self.n_physical_layers,
+                "is_looped": True,
+                "has_block_attn_res": True,
+                "has_message_gates": True,
+                "loop": self.loop_schedule.to_dict(),
+            }
+        )
+        return base
+
+    def _pick_loop_script(self, prompt: str) -> list[tuple[str, str]]:
+        low = prompt.lower()
+        if any(k in low for k in ("code", "python", "function", "gate", "def")):
+            return _DEMO_LOOP_SCRIPTS[1][1]
+        return _DEMO_LOOP_SCRIPTS[0][1]
+
+    def _synth_loop_routing_and_telemetry(
+        self,
+        step: int,
+        token_text: str,
+        regime: str,
+        prev_mask: np.ndarray | None,
+        counts: np.ndarray,
+        top_logits: list[dict[str, Any]],
+        coda_lens_mode: str,
+    ) -> tuple[np.ndarray, dict[str, Any], np.ndarray, dict[str, Any], dict[str, Any]]:
+        """Synthesize pass-aware MoE routing (sigmoid + route_scale=8.0), gates, and Coda Lens."""
+        L = self.n_layers
+        E = self.n_experts
+        K = self.moe_top_k
+        sched = self.loop_schedule
+        num_passes = sched.loop_num_passes
+        ranges = sched.pass_visit_ranges
+
+        seed = (abs(hash(token_text)) + step * 104729 + 77) & 0xFFFFFFFF
+        rng = np.random.default_rng(seed)
+        tok_rng = np.random.default_rng((abs(hash(token_text.strip().lower())) + 19) & 0xFFFFFFFF)
+
+        # Build physical-layer base affinities so Pass 1/2/3 share physical weight priors while refining
+        phys_logits = rng.normal(-1.8, 0.50, size=(self.n_physical_layers, E)).astype(np.float32)
+        phys_tok_experts = tok_rng.integers(0, E, size=(self.n_physical_layers, 4))
+        for p_l in range(self.n_physical_layers):
+            phys_logits[p_l, phys_tok_experts[p_l]] += 2.2
+
+        regime_table = self._regime_affinities.get(regime, self._regime_affinities["prose"])
+        logits = np.empty((L, E), dtype=np.float32)
+        for v, entry in enumerate(sched.visit_map):
+            phys = int(entry["physical_layer"])
+            p_idx = int(entry["pass_idx"])
+            phase = entry["phase"]
+            base_row = phys_logits[phys] + 0.72 * regime_table[v]
+            if phase == "loop":
+                # Each successive pass sharpens regime experts and introduces deliberate cross-pass shifts
+                pass_shift = rng.normal(0.0, 0.95 / (1.0 + 0.55 * p_idx), size=E).astype(np.float32)
+                sharp = 1.0 + 0.28 * p_idx
+                logits[v] = base_row * sharp + pass_shift
+            else:
+                logits[v] = base_row + rng.normal(0.0, 0.25, size=E).astype(np.float32)
+
+        # Sigmoid scoring + route_scale=8.0 matching Inkling2LoopTopKRouter
+        scores = 1.0 / (1.0 + np.exp(-np.clip(logits, -12.0, 12.0)))
+        probs = scores / np.maximum(scores.sum(axis=-1, keepdims=True), 1e-9)
+        router_u8 = np.clip(np.round(probs * 255.0), 0, 255).astype(np.uint8)
+
+        part_idx = np.argpartition(scores, -K, axis=-1)[:, -K:]
+        part_w = np.take_along_axis(scores, part_idx, axis=-1)
+        order = np.argsort(-part_w, axis=-1)
+        topk_idx = np.take_along_axis(part_idx, order, axis=-1)
+        topk_w = np.take_along_axis(part_w, order, axis=-1)
+        route_scale = 8.0
+        topk_w = (topk_w / np.maximum(topk_w.sum(axis=-1, keepdims=True), 1e-9)) * route_scale
+
+        max_ent = math.log(max(2, E))
+        ent = -np.sum(probs * np.log(np.maximum(probs, 1e-9)), axis=-1) / max_ent
+        ent = np.clip(ent, 0.0, 1.0)
+
+        row_idx = np.arange(L)[:, None]
+        cur_mask = np.zeros((L, E), dtype=bool)
+        cur_mask[row_idx, topk_idx] = True
+        if prev_mask is None or prev_mask.shape != cur_mask.shape:
+            turnover = np.zeros(L, dtype=np.float32)
+        else:
+            inter = np.sum(cur_mask & prev_mask, axis=-1).astype(np.float32)
+            union = np.maximum(np.sum(cur_mask | prev_mask, axis=-1).astype(np.float32), 1.0)
+            turnover = 1.0 - inter / union
+
+        counts += cur_mask.astype(np.int32)
+        total_steps = step + 1
+        flat_c = counts.ravel()
+        hot_k = min(16, flat_c.size)
+        hot_idx = np.argpartition(flat_c, -hot_k)[-hot_k:]
+        hot_idx = hot_idx[np.argsort(-flat_c[hot_idx])]
+        hot_experts = [
+            {
+                "layer": int(fi // E),
+                "expert": int(fi % E),
+                "count": int(flat_c[fi]),
+                "pct": round(100.0 * float(flat_c[fi]) / max(1, total_steps), 1),
+            }
+            for fi in hot_idx
+            if int(flat_c[fi]) > 0
+        ]
+
+        moe_meta: dict[str, Any] = {
+            "n_experts": E,
+            "top_k": K,
+            "topk_indices": [[int(e) for e in row] for row in topk_idx.tolist()],
+            "topk_weights": [[round(float(w), 4) for w in row] for row in topk_w.tolist()],
+            "layer_entropy": [round(float(x), 4) for x in ent.tolist()],
+            "layer_turnover": [round(float(x), 4) for x in turnover.tolist()],
+            "mean_entropy": round(float(np.mean(ent)), 4),
+            "mean_turnover": round(float(np.mean(turnover)), 4),
+            "hot_experts": hot_experts,
+            "session_tokens": total_steps,
+            "has_shared_expert": False,
+            "moe_layers": self.moe_layers,
+            "scoring_func": "sigmoid",
+            "routed_scaling_factor": route_scale,
+            "regime": regime,
+        }
+
+        # Cross-pass MoE turnover
+        pass_expert_turnover = [0.0] * num_passes
+        for p_idx in range(1, len(ranges)):
+            a0, a1 = ranges[p_idx - 1]
+            b0, b1 = ranges[p_idx]
+            inter_p = np.sum(cur_mask[a0:a1] & cur_mask[b0:b1], axis=-1).astype(np.float32)
+            union_p = np.maximum(np.sum(cur_mask[a0:a1] | cur_mask[b0:b1], axis=-1).astype(np.float32), 1.0)
+            pass_expert_turnover[p_idx] = round(float(np.mean(1.0 - inter_p / union_p)), 4)
+
+        # Simulated cross-pass convergence & message gate openness
+        pass_residual_cosine = [1.0]
+        pass_delta_l2 = [0.0]
+        for p_idx in range(1, num_passes):
+            base_cos = min(0.97, 0.74 + 0.14 * (p_idx - 1) + float(rng.uniform(-0.04, 0.04)))
+            pass_residual_cosine.append(round(base_cos, 4))
+            pass_delta_l2.append(round(max(0.05, (1.0 - base_cos) * 1.9), 4))
+
+        visit_gate_open = [0.0] * L
+        visit_forget_mean = [0.0] * L
+        for v, entry in enumerate(sched.visit_map):
+            if entry["phase"] == "loop" and int(entry["pass_idx"]) >= 1:
+                p_idx = int(entry["pass_idx"])
+                # Gates open strongest in Pass 2 to pull prior-pass context, then settle in Pass 3+
+                pos_in_core = (int(entry["physical_layer"]) - self.loop_start) / max(
+                    1, self.loop_end - self.loop_start - 1
+                )
+                bell = 0.72 + 0.28 * math.sin(pos_in_core * math.pi)
+                decay = 1.0 / (1.0 + 0.35 * (p_idx - 1))
+                g_open = float(np.clip(0.58 * bell * decay + rng.uniform(-0.06, 0.06), 0.08, 0.92))
+                f_mean = float(np.clip(0.18 * bell * decay + rng.uniform(-0.04, 0.05), -0.25, 0.55))
+                visit_gate_open[v] = round(g_open, 4)
+                visit_forget_mean[v] = round(f_mean, 4)
+
+        pass_gate_open = []
+        pass_forget_mean = []
+        for v0, v1 in ranges:
+            span = max(1, v1 - v0)
+            pass_gate_open.append(round(sum(visit_gate_open[v0:v1]) / span, 4))
+            pass_forget_mean.append(round(sum(visit_forget_mean[v0:v1]) / span, 4))
+
+        # Synthesize 48-row Logit Lens + pass-boundary Coda Lens showing loop crystallization
+        lens = self._synth_logit_lens(step, token_text, top_logits, regime=regime)
+        lens["lens_mode"] = coda_lens_mode
+        if coda_lens_mode == "raw":
+            # In raw mode, visibly simulate Attention Residuals block-boundary dips at L06, L12, L18
+            for v, entry in enumerate(sched.visit_map):
+                if int(entry["physical_layer"]) % self.block_size == 0 and v < L - 1:
+                    lens["target_probs"][v] = round(lens["target_probs"][v] * 0.25, 4)
+                    lens["entropy"][v] = round(min(0.98, lens["entropy"][v] + 0.22), 4)
+                    lens["target_ranks"][v] = max(lens["target_ranks"][v], 14)
+
+        target_tok = top_logits[0]["text"]
+        target_id = int(top_logits[0]["id"])
+        final_prob = float(top_logits[0]["prob"])
+        distractors = [
+            (50010, " the"),
+            (50011, " in"),
+            (50012, " a"),
+            (50013, " of"),
+            (50014, " and"),
+        ]
+        coda_entries: list[dict[str, Any]] = []
+        for p_idx, v_end in enumerate(sched.pass_end_visits):
+            frac = (p_idx + 1) / max(1, num_passes)
+            # Full Coda Lens resolves slightly earlier/sharper than Block-Final; Raw is noisier
+            mode_bonus = 0.08 if coda_lens_mode == "full_coda" else (-0.18 if coda_lens_mode == "raw" else 0.0)
+            p_target = float(np.clip(final_prob * (0.34 + 0.66 * (frac ** 0.85)) + mode_bonus, 0.06, 0.96))
+            if p_idx == num_passes - 1 and coda_lens_mode == "full_coda":
+                p_target = final_prob
+
+            # Pass 1 frequently predicts a generic distractor before Pass 2 flips to target!
+            flip_to_target = (p_idx > 0) or (num_passes == 1) or (p_target >= 0.44)
+            if flip_to_target:
+                alt_toks = [item["text"] for item in top_logits[1:5]]
+                alt_ids = [int(item["id"]) for item in top_logits[1:5]]
+                top_ids_p = [target_id, *alt_ids]
+                top_toks_p = [target_tok, *alt_toks]
+                rem = max(0.02, 1.0 - p_target)
+                top_probs_p = [
+                    round(p_target, 4),
+                    round(rem * 0.42, 4),
+                    round(rem * 0.26, 4),
+                    round(rem * 0.18, 4),
+                    round(rem * 0.14, 4),
+                ]
+                t_rank = 1
+            else:
+                d_id, d_tok = distractors[(step + p_idx) % len(distractors)]
+                p_d = float(np.clip(p_target + 0.14, 0.22, 0.55))
+                rem = max(0.02, 1.0 - p_d - p_target)
+                top_ids_p = [d_id, target_id, 50015, 50016, 50017]
+                top_toks_p = [d_tok, target_tok, " to", ",", " is"]
+                top_probs_p = [
+                    round(p_d, 4),
+                    round(p_target, 4),
+                    round(rem * 0.45, 4),
+                    round(rem * 0.30, 4),
+                    round(rem * 0.25, 4),
+                ]
+                t_rank = 2
+
+            ent_p = round(float(np.clip(0.56 - 0.38 * frac - mode_bonus * 0.5, 0.06, 0.88)), 4)
+            kl_p = round(float(max(0.0, (1.0 - frac) * 2.4 + (0.45 if coda_lens_mode == "raw" else 0.0))), 3)
+            coda_entries.append(
+                {
+                    "pass_idx": p_idx,
+                    "visit": v_end,
+                    "mode": coda_lens_mode,
+                    "top_ids": top_ids_p,
+                    "top_tokens": top_toks_p,
+                    "top_probs": top_probs_p,
+                    "target_id": target_id,
+                    "target_text": target_tok,
+                    "target_prob": round(p_target, 4),
+                    "target_rank": t_rank,
+                    "entropy": ent_p,
+                    "kl_to_final": kl_p,
+                }
+            )
+
+        loop_meta: dict[str, Any] = {
+            "num_passes": num_passes,
+            "loop_start": self.loop_start,
+            "loop_end": self.loop_end,
+            "coda_lens_mode": coda_lens_mode,
+            "pass_expert_turnover": pass_expert_turnover,
+            "pass_residual_cosine": pass_residual_cosine,
+            "pass_delta_l2": pass_delta_l2,
+            "pass_gate_open": pass_gate_open,
+            "pass_forget_mean": pass_forget_mean,
+            "visit_gate_open": visit_gate_open,
+            "visit_forget_mean": visit_forget_mean,
+            "coda_lens": coda_entries,
+        }
+        return router_u8, moe_meta, cur_mask, lens, loop_meta
+
+    async def stream_generate(
+        self,
+        cfg: GenerationConfig,
+        controls: LiveControls,
+    ) -> AsyncIterator[dict[str, Any] | ActivationFrame]:
+        if cfg.loop_passes is not None and int(cfg.loop_passes) != self.loop_schedule.loop_num_passes:
+            self.set_loop_passes(int(cfg.loop_passes))
+
+        prompt_tokens = _simple_tokenize(cfg.prompt)
+        script = self._pick_loop_script(cfg.prompt)[: cfg.max_new_tokens]
+        tokens = list(prompt_tokens)
+
+        yield {
+            "type": "session_start",
+            "prompt": cfg.prompt,
+            "prompt_tokens": prompt_tokens,
+            "prompt_len": len(prompt_tokens),
+            "token0_is_special": True,
+            "token0_is_bos": False,
+            "model": self.info(),
+        }
+
+        counts = np.zeros((self.n_layers, self.n_experts), dtype=np.int32)
+        prev_mask: np.ndarray | None = None
+
+        def _emit_step(
+            step_idx: int,
+            tok_text: str,
+            tok_id: int,
+            is_prompt: bool,
+            regime: str,
+            top_logits: list[dict[str, Any]],
+            elapsed_ms: float,
+            tps: float,
+            steer_snap: SteeringSnapshot,
+            u8: np.ndarray,
+            stats: list[dict[str, float]],
+            top_n: list[dict[str, Any]],
+            attn_u8: np.ndarray,
+            router_u8: np.ndarray,
+            moe_meta: dict[str, Any],
+            lens: dict[str, Any] | None,
+            loop_meta: dict[str, Any],
+            eff_src: str,
+            norm_mode: str,
+        ) -> ActivationFrame:
+            meta: dict[str, Any] = {
+                "type": "frame",
+                "step": step_idx,
+                "token_index": len(tokens) - 1,
+                "token_id": tok_id,
+                "token_text": tok_text,
+                "is_prompt": is_prompt,
+                "seq_len": len(tokens),
+                "attn_offset": 0,
+                "step_ms": round(elapsed_ms, 2),
+                "tok_per_sec": round(tps, 1),
+                "source": eff_src,
+                "neuron_source": eff_src,
+                "norm_mode": norm_mode,
+                "layer_stats": stats,
+                "top_neurons": top_n,
+                "moe": moe_meta,
+                "loop": loop_meta,
+                "top_logits": top_logits,
+                "sampled_token": {
+                    "id": int(top_logits[0]["id"]),
+                    "text": top_logits[0]["text"],
+                    "prob": top_logits[0]["prob"],
+                    "sample_prob": top_logits[0]["prob"],
+                    "rank": 1,
+                },
+            }
+            if lens is not None:
+                meta["logit_lens"] = lens
+            if self._demo_sae is not None:
+                if step_idx == 0:
+                    self._demo_sae.reset_session()
+                meta["sae"] = self._demo_sae.analyze_demo_token(
+                    tok_text,
+                    step_idx,
+                    self._rng,
+                    steering_entries=controls.sae_steering.snapshot(),
+                    steering_summary=controls.sae_steering.summary(),
+                )
+            if not steer_snap.is_empty:
+                meta["steering"] = steer_snap.summary()
+            return ActivationFrame(
+                meta=meta,
+                neurons_u8=u8,
+                attention_u8=attn_u8,
+                router_u8=router_u8,
+            )
+
+        # Prefill frame
+        t0 = time.perf_counter()
+        eff_src = "mlp" if controls.source == "mlp" else "residual"
+        norm_mode = "raw" if controls.norm_mode == "raw" else "delta"
+        coda_mode = (
+            controls.coda_lens_mode
+            if controls.coda_lens_mode in ("block_final", "full_coda", "raw")
+            else "block_final"
+        )
+        steer_snap = controls.steering.snapshot()
+        u8, stats, top_n = self._synth_neurons(0, tokens[-1], eff_src, norm_mode, steering=steer_snap)
+        attn_u8 = self._synth_attention(tokens, 0)
+        first_tok = script[0][0] if script else "."
+        first_regime = script[0][1] if script else "think"
+        prefill_top_logits = [
+            {"id": 3001, "text": first_tok, "prob": 0.78},
+            {"id": 50001, "text": " The", "prob": 0.09},
+            {"id": 50002, "text": " Here", "prob": 0.06},
+            {"id": 50003, "text": " Let", "prob": 0.04},
+            {"id": 50004, "text": " Each", "prob": 0.03},
+        ]
+        router_u8, moe_meta, prev_mask, prefill_lens, loop_meta = self._synth_loop_routing_and_telemetry(
+            0, tokens[-1], first_regime, prev_mask, counts, prefill_top_logits, coda_mode
+        )
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        yield _emit_step(
+            0,
+            tokens[-1],
+            200006,
+            True,
+            first_regime,
+            prefill_top_logits,
+            dt_ms,
+            1000.0 / max(dt_ms, 0.5),
+            steer_snap,
+            u8,
+            stats,
+            top_n,
+            attn_u8,
+            router_u8,
+            moe_meta,
+            prefill_lens if controls.logit_lens else None,
+            loop_meta,
+            eff_src,
+            norm_mode,
+        )
+
+        default_tps = 8.0
+        for step, (tok, regime) in enumerate(script, start=1):
+            if controls.stop_requested:
+                break
+            while controls.paused and not controls.step_once and not controls.stop_requested:
+                await asyncio.sleep(0.03)
+            if controls.stop_requested:
+                break
+            if controls.step_once:
+                controls.step_once = False
+
+            t0 = time.perf_counter()
+            tokens.append(tok)
+            eff_src = "mlp" if controls.source == "mlp" else "residual"
+            norm_mode = "raw" if controls.norm_mode == "raw" else "delta"
+            coda_mode = (
+                controls.coda_lens_mode
+                if controls.coda_lens_mode in ("block_final", "full_coda", "raw")
+                else "block_final"
+            )
+            steer_snap = controls.steering.snapshot()
+            u8, stats, top_n = self._synth_neurons(step, tok, eff_src, norm_mode, steering=steer_snap)
+            attn_u8 = self._synth_attention(tokens, step)
+            next_preview = script[step][0] if step < len(script) else "<|endoftext|>"
+            next_id = (3000 + step + 1) if step < len(script) else 200006
+            step_top_logits = [
+                {"id": next_id, "text": next_preview, "prob": 0.74},
+                {"id": 50001, "text": " the", "prob": 0.10},
+                {"id": 50002, "text": " of", "prob": 0.07},
+                {"id": 50003, "text": ",", "prob": 0.05},
+                {"id": 50004, "text": " in", "prob": 0.04},
+            ]
+            router_u8, moe_meta, prev_mask, step_lens, loop_meta = self._synth_loop_routing_and_telemetry(
+                step, tok, regime, prev_mask, counts, step_top_logits, coda_mode
+            )
+            compute_ms = (time.perf_counter() - t0) * 1000.0
+
+            target_tps = controls.max_tps if controls.max_tps > 0 else default_tps
+            target_dt = 1.0 / target_tps
+            remaining = target_dt - (time.perf_counter() - t0)
+            if remaining > 0.002:
+                await asyncio.sleep(remaining)
+
+            total_ms = (time.perf_counter() - t0) * 1000.0
+            yield _emit_step(
+                step,
+                tok,
+                3000 + step,
+                False,
+                regime,
+                step_top_logits,
+                compute_ms,
+                1000.0 / max(total_ms, 0.5),
+                steer_snap,
+                u8,
+                stats,
+                top_n,
+                attn_u8,
+                router_u8,
+                moe_meta,
+                step_lens if controls.logit_lens else None,
+                loop_meta,
+                eff_src,
+                norm_mode,
             )
 
         yield {"type": "session_end", "total_tokens": len(tokens)}
