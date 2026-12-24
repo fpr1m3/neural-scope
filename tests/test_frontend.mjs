@@ -1683,7 +1683,7 @@ test("app.js & renderers handle looped models: rail brackets, sibling highlights
     ["div", "lens-display-group"],
     ["div", "sae-display-group"],
     ["select", "lens-metric-select", { value: "prob" }],
-    ["select", "coda-lens-select", { value: "block_final" }],
+    ["select", "coda-lens-select", { value: "full_coda" }],
     ["div", "topology-group"],
     ["div", "norm-group"],
     ["select", "colormap-select", { value: "cyber" }],
@@ -2074,7 +2074,9 @@ test("app.js & renderers handle looped models: rail brackets, sibling highlights
   assert.equal(genMsg.loop_passes, 2);
   assert.equal(genMsg.coda_lens_mode, "block_final");
 
+  // Also verify visit_map-only loopInfo (without physical_to_visits) still resolves sibling hover & All Passes pin scope
   const loop2 = buildLoopScheduleObj(2);
+  delete loop2.physical_to_visits;
   activeWs.onmessage({
     data: JSON.stringify({
       type: "session_start",
@@ -2084,8 +2086,68 @@ test("app.js & renderers handle looped models: rail brackets, sibling highlights
       model: makeLoopModelInfo(2, loop2),
     }),
   });
-  assert.equal(doc.getElementById("layer-rail-track").children.length, 12);
+  const rail2 = doc.getElementById("layer-rail-track").children;
+  assert.equal(rail2.length, 12);
+  rail2[6].dispatchEvent({ type: "mouseenter" });
+  assert.equal(rail2[2].classList.contains("loop-sibling"), true);
+  assert.equal(rail2[6].classList.contains("loop-sibling"), true);
+  rail2[6].dispatchEvent({ type: "mouseleave" });
   assert.equal(promptInput.value, "My custom loop prompt", "Changing loop_passes must not overwrite user prompt");
+
+  // Verify <|content_thinking|> / <|content_text|> transcript token styling
+  const makeLoop2Frame = (step, tokText) => {
+    const L2 = 12;
+    const neurons = new Uint8Array(L2 * 8).fill(140);
+    const attn = new Uint8Array(L2 * 4 * 2).fill(120);
+    const router = new Uint8Array(L2 * 8).fill(10);
+    const meta = {
+      step,
+      is_prompt: step === 0,
+      token_index: step === 0 ? 1 : 1 + step,
+      token_id: 300 + step,
+      token_text: tokText,
+      source: "residual",
+      neuron_source: "residual",
+      norm_mode: "delta",
+      n_layers: L2,
+      n_neurons: 8,
+      n_heads: 4,
+      attn_len: 2,
+      attn_offset: 0,
+      step_ms: 8.0,
+      tok_per_sec: 125.0,
+      layer_stats: Array.from({ length: L2 }, (_, l) => ({ layer: l, l2: 1.0, peak: 2.0, active_pct: 40.0 })),
+      top_neurons: [],
+      top_logits: [{ id: 77, text: "408", prob: 0.9 }],
+      sampled_token: { id: 77, text: "408", prob: 0.9, sample_prob: 0.9, rank: 1 },
+      moe: {
+        n_experts: 8,
+        top_k: 2,
+        moe_layers: Array.from({ length: L2 }, (_, i) => i),
+        topk_indices: Array.from({ length: L2 }, () => [0, 1]),
+        topk_weights: Array.from({ length: L2 }, () => [4.5, 3.5]),
+        layer_entropy: Array(L2).fill(0.3),
+        layer_turnover: Array(L2).fill(0.2),
+        mean_entropy: 0.3,
+        mean_turnover: 0.2,
+        hot_experts: [],
+      },
+    };
+    return packBinaryFrame(meta, neurons, attn, router);
+  };
+  activeWs.onmessage({ data: makeLoop2Frame(0, " custom") });
+  activeWs.onmessage({ data: makeLoop2Frame(1, "<|content_thinking|>") });
+  activeWs.onmessage({ data: makeLoop2Frame(2, "hmm") });
+  activeWs.onmessage({ data: makeLoop2Frame(3, "<|content_text|>") });
+  activeWs.onmessage({ data: makeLoop2Frame(4, "408") });
+  const txSpans = doc.getElementById("transcript-body").children;
+  assert.equal(txSpans.length, 4);
+  assert.equal(txSpans[0].classList.contains("tx-special"), true);
+  assert.equal(txSpans[1].classList.contains("tx-think"), true);
+  assert.equal(txSpans[2].classList.contains("tx-special"), true);
+  assert.equal(txSpans[2].classList.contains("tx-think"), false);
+  assert.equal(txSpans[3].classList.contains("tx-think"), false);
+  assert.equal(txSpans[3].classList.contains("tx-special"), false);
 
   // Standalone drawLensSparkline draws dashed pass-boundary ticks when loopInfo is passed
   const sparkOps = [];

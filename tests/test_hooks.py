@@ -763,6 +763,16 @@ def test_inkling2_loop_hooks_coda_lens_cache_isolation_and_pass_steering():
     assert info["loop"]["pass_boundaries"] == [2, 6, 10, 14]
     assert info["loop"]["pass_end_visits"] == [5, 9, 13]
     assert info["loop"]["can_change_passes"] is True
+    assert info["loop"]["physical_to_visits"] == [
+        [0],
+        [1],
+        [2, 6, 10],
+        [3, 7, 11],
+        [4, 8, 12],
+        [5, 9, 13],
+        [14],
+        [15],
+    ]
 
     # 1. Verify Full Coda Lens replay matches final logits AND leaves DynamicCache bit-for-bit untouched
     input_ids = torch.tensor([[1, 65, 66, 67, 68]], dtype=torch.long)

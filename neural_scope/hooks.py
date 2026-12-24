@@ -72,6 +72,7 @@ class LoopSchedule:
             "pass_end_visits": list(self.pass_end_visits),
             "can_change_passes": self.can_change_passes,
             "visit_map": [dict(entry) for entry in self.visit_map],
+            "physical_to_visits": [list(vs) for vs in self.physical_to_visits],
         }
 
 
@@ -1714,7 +1715,7 @@ class TransformerHookBank:
         self,
         target_dev: torch.device,
         final_logits: torch.Tensor | None = None,
-        coda_lens_mode: CodaLensMode = "block_final",
+        coda_lens_mode: CodaLensMode = "full_coda",
         lens_top_k: int = 5,
     ) -> dict[str, Any]:
         """Compute cross-pass MoE turnover, residual convergence, message-gate stats, and Coda Lens."""
@@ -1897,7 +1898,7 @@ class TransformerHookBank:
         logit_lens: bool = False,
         lens_top_k: int = 5,
         final_logits: torch.Tensor | None = None,
-        coda_lens_mode: CodaLensMode = "block_final",
+        coda_lens_mode: CodaLensMode = "full_coda",
     ) -> CollectedActivations:
         """Stack captured GPU slices, normalize, quantize to uint8, and transfer once."""
         # When viewing MoE experts or Logit Lens in the UI, keep residual stream flowing cleanly in neurons_u8

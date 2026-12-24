@@ -537,12 +537,28 @@ html, body {
   overflow: hidden;
 }
 
-.layer-rail.dense-layers .layer-row-bar {
+.layer-rail.dense-layers:not(.rail-zoomed) .layer-rail-viewport {
+  overflow: visible;
+}
+
+.layer-rail.dense-layers:not(.rail-zoomed) .layer-row-bar {
   font-size: 7.5px;
+  overflow: visible;
 }
 
 .layer-rail.dense-layers:not(.rail-zoomed) .layer-row-bar.dense-hide-num > span:first-child {
   visibility: hidden;
+}
+
+.layer-rail.dense-layers:not(.rail-zoomed) .layer-row-bar:hover > span:first-child,
+.layer-rail.dense-layers:not(.rail-zoomed) .layer-row-bar.selected > span:first-child,
+.layer-rail.dense-layers:not(.rail-zoomed) .layer-row-bar.loop-sibling > span:first-child {
+  visibility: visible;
+  position: relative;
+  z-index: 3;
+  background: #0b101b;
+  border-radius: 2px;
+  padding: 0 1px;
 }
 
 .layer-row-bar > span:first-child {

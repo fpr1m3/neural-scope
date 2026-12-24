@@ -371,11 +371,20 @@ function formatLayerLabel(visitIdx, compact = false, pad = true) {
 
 function getSiblingVisits(visitIdx) {
   const entry = getVisitMeta(visitIdx);
-  if (!entry || !state.loopInfo || !Array.isArray(state.loopInfo.physical_to_visits)) {
-    return [visitIdx];
+  if (!entry || !state.loopInfo) return [visitIdx];
+  if (Array.isArray(state.loopInfo.physical_to_visits)) {
+    const list = state.loopInfo.physical_to_visits[entry.physical_layer];
+    if (Array.isArray(list) && list.length > 0) return list.slice();
   }
-  const list = state.loopInfo.physical_to_visits[entry.physical_layer];
-  return Array.isArray(list) && list.length > 0 ? list.slice() : [visitIdx];
+  if (Array.isArray(state.loopInfo.visit_map)) {
+    const visits = [];
+    for (let v = 0; v < state.loopInfo.visit_map.length; v++) {
+      const vm = state.loopInfo.visit_map[v];
+      if (vm && vm.physical_layer === entry.physical_layer) visits.push(v);
+    }
+    if (visits.length > 0) return visits;
+  }
+  return [visitIdx];
 }
 
 function resolvePinnedVisits(pinned) {
@@ -1497,18 +1506,41 @@ function populateModelSelectors(info) {
       ? state.loopInfo.pass_boundaries
       : []
   );
-  const railStride = state.isLooped && info.n_layers >= 44 ? 3 : 2;
+  const loopStart = state.isLooped && state.loopInfo ? Number(state.loopInfo.loop_start ?? 0) : 0;
+  const railStride = state.isLooped && info.n_layers >= 44 ? 4 : 2;
   const frag = document.createDocumentFragment();
   for (let l = 0; l < info.n_layers; l++) {
     const btn = document.createElement("button");
     btn.type = "button";
     const isBound = loopBoundSet.has(l);
-    const hideNum =
-      isDenseRail && !isBound && l !== 0 && l !== info.n_layers - 1 && l % railStride !== 0;
+    const entry = state.isLooped ? getVisitMeta(l) : null;
+    let hideNum = false;
+    if (isDenseRail) {
+      if (state.isLooped) {
+        const nearBound =
+          !isBound &&
+          (l === 1 ||
+            l === info.n_layers - 2 ||
+            loopBoundSet.has(l + 1) ||
+            loopBoundSet.has(l + 2) ||
+            loopBoundSet.has(l - 1) ||
+            loopBoundSet.has(l - 2));
+        if (isBound || l === 0 || l === info.n_layers - 1) {
+          hideNum = false;
+        } else if (nearBound) {
+          hideNum = true;
+        } else if (entry && entry.phase === "loop") {
+          hideNum = (entry.physical_layer - loopStart) % railStride !== 0;
+        } else {
+          hideNum = l % railStride !== 0;
+        }
+      } else {
+        hideNum = l !== 0 && l !== info.n_layers - 1 && l % railStride !== 0;
+      }
+    }
     const classes = ["layer-row-bar"];
     if (hideNum) classes.push("dense-hide-num");
     if (state.isLooped) {
-      const entry = getVisitMeta(l);
       if (entry) {
         if (entry.phase === "pre") classes.push("loop-phase-pre");
         else if (entry.phase === "post") classes.push("loop-phase-post");
