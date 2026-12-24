@@ -329,8 +329,12 @@ export class MoERoutingRenderer {
       ctx.fillStyle = "rgba(138, 153, 181, 0.65)";
       ctx.font = "500 12px ui-monospace, SFMono-Regular, Menlo, monospace";
       ctx.textAlign = "center";
+      const depthTxt =
+        this.loopInfo && this.loopInfo.is_looped
+          ? `${this.loopInfo.n_physical_layers}L×${this.loopInfo.loop_num_passes}P (${L}V)`
+          : `${L}L`;
       ctx.fillText(
-        `MoE Routing Matrix Ready (${L}L × ${E}E · Top-${this.topK}) — Press Generate`,
+        `MoE Routing Matrix Ready (${depthTxt} × ${E}E · Top-${this.topK}) — Press Generate`,
         w * 0.5,
         h * 0.5
       );

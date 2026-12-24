@@ -2035,12 +2035,12 @@ test("app.js & renderers handle looped models: rail brackets, sibling highlights
   assert.equal(doc.getElementById("attn-layer-select").value, "9");
   assert.ok(doc.getElementById("attn-scope-label").textContent.includes("L05·P2"));
 
-  // Clicking Coda Mode pill cycles block_final -> full_coda and sends WS config
+  // Clicking Coda Mode pill cycles full_coda -> block_final and sends WS config
   sentMessages.length = 0;
   doc.getElementById("btn-loop-coda-mode").dispatchEvent({ type: "click" });
-  assert.equal(doc.getElementById("coda-lens-select").value, "full_coda");
-  assert.equal(doc.getElementById("btn-loop-coda-mode").textContent, "Full Coda");
-  assert.ok(sentMessages.some((m) => m.type === "config" && m.coda_lens_mode === "full_coda"));
+  assert.equal(doc.getElementById("coda-lens-select").value, "block_final");
+  assert.equal(doc.getElementById("btn-loop-coda-mode").textContent, "Block-Final");
+  assert.ok(sentMessages.some((m) => m.type === "config" && m.coda_lens_mode === "block_final"));
 
   // Switching to Logit Lens reveals #coda-lens-select
   btnLens.dispatchEvent({ type: "click" });
@@ -2072,7 +2072,7 @@ test("app.js & renderers handle looped models: rail brackets, sibling highlights
   doc.getElementById("prompt-form").dispatchEvent({ type: "submit" });
   const genMsg = sentMessages.find((m) => m.type === "generate");
   assert.equal(genMsg.loop_passes, 2);
-  assert.equal(genMsg.coda_lens_mode, "full_coda");
+  assert.equal(genMsg.coda_lens_mode, "block_final");
 
   const loop2 = buildLoopScheduleObj(2);
   activeWs.onmessage({

@@ -154,8 +154,8 @@
               </select>
 
               <select id="coda-lens-select" class="compact-select hidden" title="Looped / Attention Residual Logit Lens projection mode">
-                <option value="block_final" selected>Block-Final</option>
-                <option value="full_coda">Full Coda</option>
+                <option value="full_coda" selected>Full Coda</option>
+                <option value="block_final">Block-Final</option>
                 <option value="raw">Raw Layer</option>
               </select>
 
@@ -332,7 +332,7 @@
           <div class="panel-header compact">
             <h2 class="panel-title">LOOP PASS DYNAMICS</h2>
             <div class="logits-header-right">
-              <button type="button" class="lens-pill" id="btn-loop-coda-mode" title="Cycle Coda Lens projection: Block-Final (fast) → Full Coda (exact 6L replay) → Raw Layer">Block-Final</button>
+              <button type="button" class="lens-pill" id="btn-loop-coda-mode" title="Cycle Coda Lens projection: Full Coda (exact 6L replay) → Block-Final (fast) → Raw Layer">Full Coda</button>
               <span class="panel-hint" id="loop-panel-hint">3 Passes</span>
             </div>
           </div>

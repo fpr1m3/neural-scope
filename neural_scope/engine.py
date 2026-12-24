@@ -38,7 +38,7 @@ class GenerationConfig:
     source: str = "mlp"        # "mlp" | "residual" | "experts" | "logit_lens" | "sae"
     norm_mode: str = "delta"   # "delta" | "raw"
     logit_lens: bool = True    # Project residual stream through norm + lm_head per layer
-    coda_lens_mode: str = "block_final"  # "block_final" | "full_coda" | "raw"
+    coda_lens_mode: str = "full_coda"    # "full_coda" | "block_final" | "raw"
     loop_passes: int | None = None       # Optional pass override for variable-loop models
     max_tps: float = 0.0       # 0 = unlimited; >0 = throttle to target tokens/sec
     max_attn_tokens: int = 512
@@ -51,7 +51,7 @@ class LiveControls:
     source: str = "mlp"
     norm_mode: str = "delta"
     logit_lens: bool = True
-    coda_lens_mode: str = "block_final"
+    coda_lens_mode: str = "full_coda"
     max_tps: float = 0.0
     paused: bool = False
     step_once: bool = False

@@ -452,11 +452,11 @@ def create_app(
                     )
                     raw_norm = msg.get("norm_mode", "delta")
                     valid_norm = raw_norm if raw_norm in ("delta", "raw") else "delta"
-                    raw_coda = msg.get("coda_lens_mode", "block_final")
+                    raw_coda = msg.get("coda_lens_mode", "full_coda")
                     valid_coda = (
                         raw_coda
                         if raw_coda in ("block_final", "full_coda", "raw")
-                        else "block_final"
+                        else "full_coda"
                     )
                     raw_loop_passes = msg.get("loop_passes")
                     loop_passes: int | None = None

@@ -97,7 +97,7 @@ const state = {
   loopInfo: null,
   hasBlockAttnRes: false,
   loopPasses: 3,
-  codaLensMode: "block_final", // "block_final" | "full_coda" | "raw"
+  codaLensMode: "full_coda",   // "full_coda" | "block_final" | "raw"
   pinScope: "visit",           // "visit" | "physical"
   hasLogitLens: true,
   hasTopology: true,
@@ -1394,8 +1394,13 @@ function populateModelSelectors(info) {
     }
   } else if (state.isMoE) {
     const sharedTag = info.has_shared_expert ? "+S" : "";
+    const shortModel =
+      state.isLooped && typeof info.model_id === "string" && info.model_id.includes("/")
+        ? info.model_id.split("/").pop()
+        : info.model_id;
     modelBadge.textContent =
-      `${info.model_id} · ${depthBadge} · ${info.n_experts}E (Top-${info.moe_top_k}${sharedTag}) · ${info.n_heads}H · ${info.device.toUpperCase()}`;
+      `${shortModel} · ${depthBadge} · ${info.n_experts}E (Top-${info.moe_top_k}${sharedTag}) · ${info.n_heads}H · ${info.device.toUpperCase()}`;
+    modelBadge.title = `${info.model_id} — click Models to switch`;
     statNeuronsLabel.textContent = "ACTIVE EXPERTS";
     statNeurons.textContent = `Top-${info.moe_top_k} / ${info.n_experts}E`;
     metricMoeRouting.classList.remove("hidden");
@@ -1422,7 +1427,12 @@ function populateModelSelectors(info) {
     }
   } else {
     const totalN = (info.total_mlp_neurons || info.n_layers * info.mlp_dim || 0).toLocaleString();
-    modelBadge.textContent = `${info.model_id} · ${depthBadge} · ${info.n_heads}H · ${info.device.toUpperCase()}`;
+    const shortModel =
+      state.isLooped && typeof info.model_id === "string" && info.model_id.includes("/")
+        ? info.model_id.split("/").pop()
+        : info.model_id;
+    modelBadge.textContent = `${shortModel} · ${depthBadge} · ${info.n_heads}H · ${info.device.toUpperCase()}`;
+    modelBadge.title = `${info.model_id} — click Models to switch`;
     statNeuronsLabel.textContent = "NEURONS LIVE";
     statNeurons.textContent = totalN;
     metricMoeRouting.classList.add("hidden");
@@ -2300,12 +2310,14 @@ function renderTranscript(activeTokenIndex) {
 
   for (let i = genStart; i < state.allTokens.length; i++) {
     const tok = state.allTokens[i];
-    if (tok.includes("<think>")) inThink = true;
+    if (tok.includes("<think>") || tok.includes("<|content_thinking|>")) inThink = true;
+    const isSpecial = /^<\|[^|]+\|>$/.test(tok.trim());
+    if (tok.includes("<|content_text|>") || tok.includes("<|end_message|>")) inThink = false;
     const span = document.createElement("span");
     const isHit = state.pinnedTokenSet.has(i);
     span.className =
       `tx-tok${i === activeTokenIndex ? " active" : ""}` +
-      `${inThink ? " tx-think" : ""}` +
+      `${isSpecial ? " tx-special" : inThink ? " tx-think" : ""}` +
       `${isHit ? " tx-expert-hit" : ""}`;
     span.textContent = tok;
     span.addEventListener("click", () => {
@@ -3548,7 +3560,7 @@ if (codaLensSelect) {
 
 if (btnLoopCodaMode) {
   btnLoopCodaMode.addEventListener("click", () => {
-    const order = ["block_final", "full_coda", "raw"];
+    const order = ["full_coda", "block_final", "raw"];
     const nextIdx = (order.indexOf(state.codaLensMode) + 1) % order.length;
     setCodaLensMode(order[nextIdx], true);
   });

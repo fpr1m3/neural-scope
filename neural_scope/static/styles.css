@@ -1116,6 +1116,17 @@ html, body {
   font-style: italic;
 }
 
+.tx-tok.tx-special {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-style: normal;
+  color: var(--text-muted);
+  background: rgba(138, 153, 181, 0.12);
+  border-radius: 3px;
+  padding: 0 3px;
+  margin: 0 1px;
+}
+
 .tx-tok.tx-expert-hit {
   background: rgba(255, 214, 70, 0.28);
   box-shadow: inset 0 -1.5px 0 #ffe66d;
