@@ -1,0 +1,21 @@
+# Source Card: Test-Time Memory, Diffusion LLMs & Looped Transformer Papers (2018–2026)
+
+- **Google Drive Folder:** `ML Learning / Evolution of the Transformer (2017-2026)` (`1c-tIN9lwJi8kX83minYHbxtKptF-CumD`)
+- **Companion Guides:**
+  - `00_Guide_Part2_Residuals_Hybrids_Memory_Diffusion` (`1SVMr6pG5fulX2x3O3IGAfvzqXRX4-zHAMnhScBPesao`)
+  - `00_Guide_Part3_Looped_Transformers_Depth_Recurrence` (`1yIaoZqx4Uq9UUZX0q4-FJmAwLe0vYx379yXkXyBeaJo`)
+- **Primary PDFs Cataloged:**
+  - `07_2024_Behrouz_Titans_Test_Time_Memory.pdf` — Behrouz et al. (2024/2025)
+  - `07_2025_Behrouz_Nested_Learning_Hope.pdf` — Behrouz et al. (2025)
+  - `07_2025_Nie_LLaDA_Diffusion_LLM.pdf` — Nie et al. (2025)
+  - `07_2026_DeepMind_DiffusionGemma.pdf` — Google DeepMind (2026)
+  - `07_2026_DeepSeek_Engram_Conditional_Memory.pdf` — DeepSeek-AI (2026)
+  - `08_2018_Dehghani_Universal_Transformers.pdf` — Dehghani et al. (2018)
+  - `08_2025_Bae_Mixture_of_Recursions.pdf` — Bae et al. (2025)
+  - `08_2025_Geiping_Huginn_Recurrent_Depth.pdf` — Geiping et al. (2025)
+  - `08_2025_Saunshi_Reasoning_Latent_Thoughts.pdf` — Saunshi et al. (2025)
+  - `08_2025_Zhu_Ouro_Looped_Language_Models.pdf` — Zhu et al. / ByteDance Seed (2025)
+  - `08_2026_ARLoop_Attention_Residuals_Looped.pdf` — ARLoop (2026)
+  - `08_2026_Lee_Sparse_Layers_Scaling_Looped.pdf` — Lee et al. (2026)
+  - `08_2026_Looped_Transformers_Survey.pdf` — Le et al. (2026)
+  - `08_2026_Zeitoun_Hyperloop_Transformers.pdf` — Zeitoun et al. (2026)

@@ -1,0 +1,11 @@
+.agents/plugins/
+ml-wiki/
+.ua/
+.understand-anything/
+.venv/
+__pycache__/
+docs/images/
+*.png
+*.jpg
+*.jpeg
+*.gif
