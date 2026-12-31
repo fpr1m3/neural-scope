@@ -16,6 +16,8 @@ build/
 
 # Understand-Anything local scratch artifacts
 .ua/intermediate/
+.ua/cache/
 .ua/diff-overlay.json
 ml-wiki/.ua/intermediate/
+ml-wiki/.ua/cache/
 ml-wiki/.ua/diff-overlay.json

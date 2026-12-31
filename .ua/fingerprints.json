@@ -1,0 +1,4725 @@
+{
+  "version": "1.0.0",
+  "analysisPolicy": "raw-bytes-v3",
+  "gitCommitHash": "6021ff255bff456b12e80316d9f536fbeeabfda6",
+  "generatedAt": "2026-12-31T16:09:14.785Z",
+  "files": {
+    ".agents/environment.json": {
+      "filePath": ".agents/environment.json",
+      "contentHash": "4c34013d3559f17180384f8a4a5e6e4a38062972688b71d3df67166a45659c4b",
+      "functions": [],
+      "classes": [],
+      "imports": [],
+      "exports": [],
+      "totalLines": 4,
+      "hasStructuralAnalysis": false
+    },
+    ".agents/setup.sh": {
+      "filePath": ".agents/setup.sh",
+      "contentHash": "0c9027e2cfe54efc16ab1736f261aa42b0c435a32d9a0c23ae0429e4f79d084a",
+      "functions": [],
+      "classes": [],
+      "imports": [],
+      "exports": [],
+      "totalLines": 157,
+      "hasStructuralAnalysis": false
+    },
+    "README.md": {
+      "filePath": "README.md",
+      "contentHash": "ea74c41850da2a874a7fef8041ebca0afb49c911590cfec244c579dd820c659c",
+      "functions": [],
+      "classes": [],
+      "imports": [],
+      "exports": [],
+      "totalLines": 241,
+      "hasStructuralAnalysis": false
+    },
+    "docs/README.md": {
+      "filePath": "docs/README.md",
+      "contentHash": "de37a9335a8e0bc3ffe17ac92e30a9fbf436557888031291e7909b580019b705",
+      "functions": [],
+      "classes": [],
+      "imports": [],
+      "exports": [],
+      "totalLines": 102,
+      "hasStructuralAnalysis": false
+    },
+    "docs/attention-arcs.md": {
+      "filePath": "docs/attention-arcs.md",
+      "contentHash": "103b31f76c9c0e5e477e9e011700f3d1c637945df47a4feda64750916e597a02",
+      "functions": [],
+      "classes": [],
+      "imports": [],
+      "exports": [],
+      "totalLines": 52,
+      "hasStructuralAnalysis": false
+    },
+    "docs/colab-and-models.md": {
+      "filePath": "docs/colab-and-models.md",
+      "contentHash": "a8f1c1ad06dc4a281fbbf4c8786d1998ebc0d19185de28505456225bfe7b228d",
+      "functions": [],
+      "classes": [],
+      "imports": [],
+      "exports": [],
+      "totalLines": 130,
+      "hasStructuralAnalysis": false
+    },
+    "docs/inspector-and-workflows.md": {
+      "filePath": "docs/inspector-and-workflows.md",
+      "contentHash": "c4009758c3b6b86b1ab58ded4327a777f1a6ab8c5ce2d9221bca5ada0dec9842",
+      "functions": [],
+      "classes": [],
+      "imports": [],
+      "exports": [],
+      "totalLines": 86,
+      "hasStructuralAnalysis": false
+    },
+    "docs/logit-lens.md": {
+      "filePath": "docs/logit-lens.md",
+      "contentHash": "671b2b3b655eaf47e0b591a43337d7ced1a01ddba5c9ac756729ec5e9dfc7cb2",
+      "functions": [],
+      "classes": [],
+      "imports": [],
+      "exports": [],
+      "totalLines": 84,
+      "hasStructuralAnalysis": false
+    },
+    "docs/moe-routing.md": {
+      "filePath": "docs/moe-routing.md",
+      "contentHash": "73eb3873796f7970ac0c70017bc88259738ecfb575373905f25ba4f4a955f0fa",
+      "functions": [],
+      "classes": [],
+      "imports": [],
+      "exports": [],
+      "totalLines": 106,
+      "hasStructuralAnalysis": false
+    },
+    "docs/neuron-matrix.md": {
+      "filePath": "docs/neuron-matrix.md",
+      "contentHash": "46f87e51d42dac6c64dae222a5f37bdaa9862de141302ce0a3ad475bc3d76c96",
+      "functions": [],
+      "classes": [],
+      "imports": [],
+      "exports": [],
+      "totalLines": 100,
+      "hasStructuralAnalysis": false
+    },
+    "docs/sae-features.md": {
+      "filePath": "docs/sae-features.md",
+      "contentHash": "ec551106ef94f4b7b5471dd8d1158b2ce7d4cf0f213b641418f42b224297e2ca",
+      "functions": [],
+      "classes": [],
+      "imports": [],
+      "exports": [],
+      "totalLines": 123,
+      "hasStructuralAnalysis": false
+    },
+    "neural_scope/__init__.py": {
+      "filePath": "neural_scope/__init__.py",
+      "contentHash": "7743b8a1c2eaa73ccb45daf237118fe11870599f3993866eea1c05992bed003a",
+      "functions": [],
+      "classes": [],
+      "imports": [],
+      "exports": [],
+      "totalLines": 4,
+      "hasStructuralAnalysis": true
+    },
+    "neural_scope/art_engine.py": {
+      "filePath": "neural_scope/art_engine.py",
+      "contentHash": "d7de731386485bc33def5fac50323ec75f7d841760db6e4b184cf74c24ec3a24",
+      "functions": [],
+      "classes": [
+        {
+          "name": "ArtStudioEngine",
+          "methods": [
+            "__init__",
+            "_build_world_coords",
+            "info",
+            "get_topology",
+            "_pick_scene",
+            "_eval_hologram_volume",
+            "_synth_moe_constellation",
+            "_synth_harmonic_attention",
+            "_build_frame_stats",
+            "_synth_art_logit_lens",
+            "stream_generate"
+          ],
+          "properties": [],
+          "exported": true,
+          "lineCount": 700
+        }
+      ],
+      "imports": [
+        {
+          "source": "asyncio",
+          "specifiers": [
+            "asyncio"
+          ]
+        },
+        {
+          "source": "hashlib",
+          "specifiers": [
+            "hashlib"
+          ]
+        },
+        {
+          "source": "math",
+          "specifiers": [
+            "math"
+          ]
+        },
+        {
+          "source": "time",
+          "specifiers": [
+            "time"
+          ]
+        },
+        {
+          "source": "typing",
+          "specifiers": [
+            "Any",
+            "AsyncIterator"
+          ]
+        },
+        {
+          "source": "numpy",
+          "specifiers": [
+            "np"
+          ]
+        },
+        {
+          "source": "neural_scope.engine",
+          "specifiers": [
+            "GenerationConfig",
+            "LiveControls",
+            "_simple_tokenize"
+          ]
+        },
+        {
+          "source": "neural_scope.protocol",
+          "specifiers": [
+            "ActivationFrame"
+          ]
+        },
+        {
+          "source": "neural_scope.steering",
+          "specifiers": [
+            "SteeringSnapshot",
+            "apply_steering_numpy"
+          ]
+        },
+        {
+          "source": "neural_scope.topology",
+          "specifiers": [
+            "SLAB_COLS",
+            "compute_2d_cortical_order"
+          ]
+        }
+      ],
+      "exports": [
+        "ArtStudioEngine"
+      ],
+      "totalLines": 793,
+      "hasStructuralAnalysis": true
+    },
+    "neural_scope/cli.py": {
+      "filePath": "neural_scope/cli.py",
+      "contentHash": "fa76d66508410fa8f001478084b9fde3f7ed2d8bbeccec077287f01fc18cd441",
+      "functions": [
+        {
+          "name": "build_parser",
+          "params": [],
+          "returnType": "argparse.ArgumentParser",
+          "exported": true,
+          "lineCount": 117
+        },
+        {
+          "name": "main",
+          "params": [
+            "argv"
+          ],
+          "returnType": "int",
+          "exported": true,
+          "lineCount": 104
+        }
+      ],
+      "classes": [],
+      "imports": [
+        {
+          "source": "argparse",
+          "specifiers": [
+            "argparse"
+          ]
+        },
+        {
+          "source": "os",
+          "specifiers": [
+            "os"
+          ]
+        },
+        {
+          "source": "sys",
+          "specifiers": [
+            "sys"
+          ]
+        },
+        {
+          "source": "uvicorn",
+          "specifiers": [
+            "uvicorn"
+          ]
+        },
+        {
+          "source": "neural_scope.art_engine",
+          "specifiers": [
+            "ART_SCENES"
+          ]
+        },
+        {
+          "source": "neural_scope.manager",
+          "specifiers": [
+            "EngineSpec",
+            "build_engine"
+          ]
+        },
+        {
+          "source": "neural_scope.proxy",
+          "specifiers": [
+            "create_proxy_app"
+          ]
+        },
+        {
+          "source": "neural_scope.server",
+          "specifiers": [
+            "create_app"
+          ]
+        },
+        {
+          "source": "pathlib",
+          "specifiers": [
+            "Path"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "neural_scope.sae",
+          "specifiers": [
+            "SAESpec",
+            "load_sae_from_spec"
+          ]
+        }
+      ],
+      "exports": [
+        "build_parser",
+        "main"
+      ],
+      "totalLines": 244,
+      "hasStructuralAnalysis": true
+    },
+    "neural_scope/engine.py": {
+      "filePath": "neural_scope/engine.py",
+      "contentHash": "da742545c204c5c014fe51401b5d12fca48409db7a197830a40e5b05d08b643e",
+      "functions": [
+        {
+          "name": "select_device",
+          "params": [
+            "requested"
+          ],
+          "returnType": "str",
+          "exported": true,
+          "lineCount": 11
+        },
+        {
+          "name": "select_dtype",
+          "params": [
+            "device",
+            "requested"
+          ],
+          "exported": true,
+          "lineCount": 21
+        },
+        {
+          "name": "_sample_next_token",
+          "params": [
+            "logits",
+            "generated_ids",
+            "temperature",
+            "top_p",
+            "top_k",
+            "repetition_penalty"
+          ],
+          "returnType": "tuple[int, list[dict[str, Any]], dict[str, Any]]",
+          "exported": true,
+          "lineCount": 61
+        },
+        {
+          "name": "_pack_attentions",
+          "params": [
+            "attentions",
+            "max_attn_tokens"
+          ],
+          "returnType": "tuple[np.ndarray, int]",
+          "exported": true,
+          "lineCount": 36
+        },
+        {
+          "name": "build_tiny_qwen_model",
+          "params": [],
+          "exported": true,
+          "lineCount": 20
+        },
+        {
+          "name": "build_tiny_qwen3_moe_model",
+          "params": [
+            "n_layers",
+            "n_experts",
+            "top_k",
+            "decoder_sparse_step"
+          ],
+          "exported": true,
+          "lineCount": 30
+        },
+        {
+          "name": "build_tiny_loop_moe_model",
+          "params": [
+            "n_physical_layers",
+            "block_size",
+            "loop_start",
+            "loop_end",
+            "loop_num_passes",
+            "n_experts",
+            "top_k",
+            "hidden_size"
+          ],
+          "exported": true,
+          "lineCount": 70
+        },
+        {
+          "name": "_simple_tokenize",
+          "params": [
+            "text"
+          ],
+          "returnType": "list[str]",
+          "exported": true,
+          "lineCount": 19
+        }
+      ],
+      "classes": [
+        {
+          "name": "GenerationConfig",
+          "methods": [],
+          "properties": [
+            "prompt",
+            "max_new_tokens",
+            "temperature",
+            "top_p",
+            "top_k",
+            "repetition_penalty",
+            "use_chat_template",
+            "enable_thinking",
+            "source",
+            "norm_mode",
+            "logit_lens",
+            "coda_lens_mode",
+            "loop_passes",
+            "max_tps",
+            "max_attn_tokens"
+          ],
+          "exported": true,
+          "lineCount": 16
+        },
+        {
+          "name": "LiveControls",
+          "methods": [
+            "wake"
+          ],
+          "properties": [
+            "source",
+            "norm_mode",
+            "logit_lens",
+            "coda_lens_mode",
+            "max_tps",
+            "paused",
+            "step_once",
+            "stop_requested",
+            "steering",
+            "sae_steering",
+            "_wake_event"
+          ],
+          "exported": true,
+          "lineCount": 18
+        },
+        {
+          "name": "PyTorchInferenceEngine",
+          "methods": [
+            "__init__",
+            "set_loop_passes",
+            "get_topology",
+            "attach_sae",
+            "detach_sae",
+            "sae_info",
+            "info",
+            "_encode_prompt",
+            "_decode_token",
+            "_attach_logit_lens_tokens",
+            "_attach_loop_coda_tokens",
+            "stream_generate"
+          ],
+          "properties": [],
+          "exported": true,
+          "lineCount": 597
+        },
+        {
+          "name": "_ByteTokenizer",
+          "methods": [
+            "encode",
+            "decode"
+          ],
+          "properties": [],
+          "exported": true,
+          "lineCount": 24
+        },
+        {
+          "name": "DemoInferenceEngine",
+          "methods": [
+            "__init__",
+            "sae_info",
+            "attach_sae",
+            "detach_sae",
+            "get_topology",
+            "info",
+            "_pick_script",
+            "_synth_logit_lens",
+            "_synth_neurons",
+            "_synth_attention",
+            "stream_generate"
+          ],
+          "properties": [],
+          "exported": true,
+          "lineCount": 647
+        },
+        {
+          "name": "DemoMoEInferenceEngine",
+          "methods": [
+            "__init__",
+            "info",
+            "_pick_moe_script",
+            "_synth_moe_routing",
+            "stream_generate"
+          ],
+          "properties": [
+            "REGIME_BANDS"
+          ],
+          "exported": true,
+          "lineCount": 380
+        },
+        {
+          "name": "DemoLoopMoEInferenceEngine",
+          "methods": [
+            "__init__",
+            "set_loop_passes",
+            "_rebuild_demo_tables",
+            "info",
+            "_pick_loop_script",
+            "_synth_loop_routing_and_telemetry",
+            "stream_generate"
+          ],
+          "properties": [],
+          "exported": true,
+          "lineCount": 569
+        }
+      ],
+      "imports": [
+        {
+          "source": "asyncio",
+          "specifiers": [
+            "asyncio"
+          ]
+        },
+        {
+          "source": "math",
+          "specifiers": [
+            "math"
+          ]
+        },
+        {
+          "source": "time",
+          "specifiers": [
+            "time"
+          ]
+        },
+        {
+          "source": "dataclasses",
+          "specifiers": [
+            "dataclass",
+            "field"
+          ]
+        },
+        {
+          "source": "typing",
+          "specifiers": [
+            "Any",
+            "AsyncIterator"
+          ]
+        },
+        {
+          "source": "numpy",
+          "specifiers": [
+            "np"
+          ]
+        },
+        {
+          "source": "neural_scope.protocol",
+          "specifiers": [
+            "ActivationFrame"
+          ]
+        },
+        {
+          "source": "neural_scope.sae",
+          "specifiers": [
+            "DemoSAEAnalyzer",
+            "SAESteeringManager"
+          ]
+        },
+        {
+          "source": "neural_scope.steering",
+          "specifiers": [
+            "SteeringManager",
+            "SteeringSnapshot",
+            "apply_steering_numpy"
+          ]
+        },
+        {
+          "source": "neural_scope.topology",
+          "specifiers": [
+            "SLAB_COLS",
+            "compute_model_weight_topology"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "torch.nn.functional",
+          "specifiers": [
+            "F"
+          ]
+        },
+        {
+          "source": "inspect",
+          "specifiers": [
+            "inspect"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "transformers",
+          "specifiers": [
+            "transformers"
+          ]
+        },
+        {
+          "source": "transformers",
+          "specifiers": [
+            "AutoModelForCausalLM",
+            "AutoTokenizer"
+          ]
+        },
+        {
+          "source": "neural_scope.hooks",
+          "specifiers": [
+            "TransformerHookBank",
+            "get_text_config"
+          ]
+        },
+        {
+          "source": "transformers",
+          "specifiers": [
+            "BitsAndBytesConfig"
+          ]
+        },
+        {
+          "source": "transformers",
+          "specifiers": [
+            "AutoConfig",
+            "AutoModelForImageTextToText"
+          ]
+        },
+        {
+          "source": "neural_scope.quant_moe",
+          "specifiers": [
+            "enable_bnb_4bit_fused_moe"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "transformers",
+          "specifiers": [
+            "Qwen3Config",
+            "Qwen3ForCausalLM"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "transformers",
+          "specifiers": [
+            "Qwen3MoeConfig",
+            "Qwen3MoeForCausalLM"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "transformers.models.inkling2_loop",
+          "specifiers": [
+            "Inkling2LoopForCausalLM",
+            "Inkling2LoopTextConfig"
+          ]
+        },
+        {
+          "source": "neural_scope.hooks",
+          "specifiers": [
+            "build_loop_schedule"
+          ]
+        },
+        {
+          "source": "neural_scope.hooks",
+          "specifiers": [
+            "build_loop_schedule"
+          ]
+        }
+      ],
+      "exports": [
+        "GenerationConfig",
+        "LiveControls",
+        "select_device",
+        "select_dtype",
+        "_sample_next_token",
+        "_pack_attentions",
+        "PyTorchInferenceEngine",
+        "_ByteTokenizer",
+        "build_tiny_qwen_model",
+        "build_tiny_qwen3_moe_model",
+        "build_tiny_loop_moe_model",
+        "_simple_tokenize",
+        "DemoInferenceEngine",
+        "DemoMoEInferenceEngine",
+        "DemoLoopMoEInferenceEngine"
+      ],
+      "totalLines": 2770,
+      "hasStructuralAnalysis": true
+    },
+    "neural_scope/hooks.py": {
+      "filePath": "neural_scope/hooks.py",
+      "contentHash": "7be2e86fdff167c6b31e2069dffe90d3042125dd6c7798f0db287ec85815ab62",
+      "functions": [
+        {
+          "name": "get_text_config",
+          "params": [
+            "model_or_config"
+          ],
+          "returnType": "Any",
+          "exported": true,
+          "lineCount": 15
+        },
+        {
+          "name": "build_loop_schedule",
+          "params": [
+            "n_physical_layers",
+            "cfg",
+            "loop_start",
+            "loop_end",
+            "loop_num_passes",
+            "block_size",
+            "can_change_passes"
+          ],
+          "returnType": "LoopSchedule",
+          "exported": true,
+          "lineCount": 157
+        },
+        {
+          "name": "find_text_backbone",
+          "params": [
+            "model"
+          ],
+          "returnType": "nn.Module | None",
+          "exported": true,
+          "lineCount": 20
+        },
+        {
+          "name": "find_final_input",
+          "params": [
+            "model"
+          ],
+          "returnType": "nn.Module | None",
+          "exported": true,
+          "lineCount": 10
+        },
+        {
+          "name": "find_final_norm",
+          "params": [
+            "model"
+          ],
+          "returnType": "nn.Module | None",
+          "exported": true,
+          "lineCount": 23
+        },
+        {
+          "name": "find_lm_head",
+          "params": [
+            "model"
+          ],
+          "returnType": "nn.Module | None",
+          "exported": true,
+          "lineCount": 12
+        },
+        {
+          "name": "_align_for_module",
+          "params": [
+            "x",
+            "module"
+          ],
+          "returnType": "torch.Tensor",
+          "exported": true,
+          "lineCount": 18
+        },
+        {
+          "name": "find_transformer_layers",
+          "params": [
+            "model"
+          ],
+          "returnType": "nn.ModuleList",
+          "exported": true,
+          "lineCount": 24
+        },
+        {
+          "name": "find_ffn_block",
+          "params": [
+            "layer"
+          ],
+          "returnType": "nn.Module",
+          "exported": true,
+          "lineCount": 7
+        },
+        {
+          "name": "find_moe_spec",
+          "params": [
+            "layer",
+            "layer_idx",
+            "config"
+          ],
+          "returnType": "MoELayerSpec | None",
+          "exported": true,
+          "lineCount": 162
+        },
+        {
+          "name": "find_mlp_down_proj",
+          "params": [
+            "layer"
+          ],
+          "returnType": "nn.Module",
+          "exported": true,
+          "lineCount": 17
+        },
+        {
+          "name": "_last_token_slice",
+          "params": [
+            "t",
+            "expected_last_dim"
+          ],
+          "returnType": "torch.Tensor",
+          "exported": true,
+          "lineCount": 6
+        }
+      ],
+      "classes": [
+        {
+          "name": "LoopSchedule",
+          "methods": [
+            "visit_for",
+            "to_dict"
+          ],
+          "properties": [
+            "is_looped",
+            "n_physical_layers",
+            "n_layers",
+            "loop_start",
+            "loop_end",
+            "loop_num_passes",
+            "block_size",
+            "visit_map",
+            "physical_to_visits",
+            "pass_boundaries",
+            "pass_end_visits",
+            "pass_visit_ranges",
+            "can_change_passes"
+          ],
+          "exported": true,
+          "lineCount": 39
+        },
+        {
+          "name": "MoELayerSpec",
+          "methods": [],
+          "properties": [
+            "layer_idx",
+            "block",
+            "router",
+            "n_experts",
+            "top_k",
+            "norm_topk_prob",
+            "scoring_func",
+            "routed_scaling_factor",
+            "n_group",
+            "topk_group",
+            "shared_expert"
+          ],
+          "exported": true,
+          "lineCount": 14
+        },
+        {
+          "name": "CollectedActivations",
+          "methods": [],
+          "properties": [
+            "neurons_u8",
+            "layer_stats",
+            "top_neurons",
+            "source",
+            "norm_mode",
+            "router_u8",
+            "moe",
+            "logit_lens",
+            "sae",
+            "loop"
+          ],
+          "exported": true,
+          "lineCount": 13
+        },
+        {
+          "name": "TransformerHookBank",
+          "methods": [
+            "__init__",
+            "_sync_moe_visit_map",
+            "_alloc_step_buffers",
+            "rebuild_loop_schedule",
+            "set_coda_capture",
+            "set_sae",
+            "set_sae_steering",
+            "clear_sae",
+            "_apply_sae_steering_tensor",
+            "set_steering",
+            "clear_steering",
+            "_apply_steering_tensor",
+            "_infer_mlp_dim",
+            "_infer_hidden_dim",
+            "_current_visit_for",
+            "_register_hooks",
+            "reset_ema",
+            "clear_step",
+            "remove",
+            "_stack_to_device",
+            "_collect_moe_gpu",
+            "_project_hidden_to_logits",
+            "_apply_block_final_vec",
+            "_run_full_coda_replay",
+            "_collect_logit_lens_gpu",
+            "_collect_loop_telemetry_gpu",
+            "collect"
+          ],
+          "properties": [],
+          "exported": true,
+          "lineCount": 1467
+        }
+      ],
+      "imports": [
+        {
+          "source": "copy",
+          "specifiers": [
+            "copy"
+          ]
+        },
+        {
+          "source": "logging",
+          "specifiers": [
+            "logging"
+          ]
+        },
+        {
+          "source": "math",
+          "specifiers": [
+            "math"
+          ]
+        },
+        {
+          "source": "dataclasses",
+          "specifiers": [
+            "dataclass",
+            "field"
+          ]
+        },
+        {
+          "source": "typing",
+          "specifiers": [
+            "Any",
+            "Literal"
+          ]
+        },
+        {
+          "source": "numpy",
+          "specifiers": [
+            "np"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "torch.nn",
+          "specifiers": [
+            "nn"
+          ]
+        },
+        {
+          "source": "neural_scope.steering",
+          "specifiers": [
+            "EMPTY_STEERING",
+            "SteeringSnapshot"
+          ]
+        }
+      ],
+      "exports": [
+        "LoopSchedule",
+        "get_text_config",
+        "build_loop_schedule",
+        "MoELayerSpec",
+        "CollectedActivations",
+        "find_text_backbone",
+        "find_final_input",
+        "find_final_norm",
+        "find_lm_head",
+        "_align_for_module",
+        "find_transformer_layers",
+        "find_ffn_block",
+        "find_moe_spec",
+        "find_mlp_down_proj",
+        "_last_token_slice",
+        "TransformerHookBank"
+      ],
+      "totalLines": 2074,
+      "hasStructuralAnalysis": true
+    },
+    "neural_scope/manager.py": {
+      "filePath": "neural_scope/manager.py",
+      "contentHash": "6802501abbb1bb95a6008fa663a4479d33f8257c858d50105f1c62d98ad283e1",
+      "functions": [
+        {
+          "name": "build_engine",
+          "params": [
+            "spec"
+          ],
+          "returnType": "Any",
+          "exported": true,
+          "lineCount": 43
+        },
+        {
+          "name": "get_hardware_info",
+          "params": [],
+          "returnType": "dict[str, Any]",
+          "exported": true,
+          "lineCount": 45
+        },
+        {
+          "name": "_flush_device_cache",
+          "params": [],
+          "returnType": "None",
+          "exported": true,
+          "lineCount": 17
+        },
+        {
+          "name": "release_engine_memory",
+          "params": [
+            "engine"
+          ],
+          "returnType": "None",
+          "exported": true,
+          "lineCount": 37
+        }
+      ],
+      "classes": [
+        {
+          "name": "EngineSpec",
+          "methods": [
+            "from_payload",
+            "display_label"
+          ],
+          "properties": [
+            "mode",
+            "model_id",
+            "device",
+            "dtype",
+            "load_in_4bit",
+            "art_scene"
+          ],
+          "exported": true,
+          "lineCount": 56
+        },
+        {
+          "name": "EngineManager",
+          "methods": [
+            "__init__",
+            "engine",
+            "is_loading",
+            "info",
+            "presets_with_fit",
+            "status_payload",
+            "register_client",
+            "unregister_client",
+            "broadcast_json",
+            "stop_all_generations",
+            "switch_model",
+            "sae_catalog_payload",
+            "load_sae",
+            "unload_sae"
+          ],
+          "properties": [],
+          "exported": true,
+          "lineCount": 336
+        }
+      ],
+      "imports": [
+        {
+          "source": "asyncio",
+          "specifiers": [
+            "asyncio"
+          ]
+        },
+        {
+          "source": "collections.abc",
+          "specifiers": [
+            "Awaitable",
+            "Callable"
+          ]
+        },
+        {
+          "source": "dataclasses",
+          "specifiers": [
+            "dataclass"
+          ]
+        },
+        {
+          "source": "gc",
+          "specifiers": [
+            "gc"
+          ]
+        },
+        {
+          "source": "typing",
+          "specifiers": [
+            "Any"
+          ]
+        },
+        {
+          "source": "neural_scope.art_engine",
+          "specifiers": [
+            "ART_SCENES",
+            "ArtStudioEngine"
+          ]
+        },
+        {
+          "source": "neural_scope.engine",
+          "specifiers": [
+            "DemoInferenceEngine",
+            "DemoLoopMoEInferenceEngine",
+            "DemoMoEInferenceEngine",
+            "PyTorchInferenceEngine",
+            "build_tiny_loop_moe_model",
+            "build_tiny_qwen3_moe_model",
+            "build_tiny_qwen_model"
+          ]
+        },
+        {
+          "source": "neural_scope.sae",
+          "specifiers": [
+            "SAE_PRESETS",
+            "DemoSAEAnalyzer",
+            "SAESpec",
+            "load_sae_from_spec"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "accelerate.hooks",
+          "specifiers": [
+            "remove_hook_from_submodules"
+          ]
+        },
+        {
+          "source": "json",
+          "specifiers": [
+            "json"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        }
+      ],
+      "exports": [
+        "EngineSpec",
+        "build_engine",
+        "get_hardware_info",
+        "_flush_device_cache",
+        "release_engine_memory",
+        "EngineManager"
+      ],
+      "totalLines": 761,
+      "hasStructuralAnalysis": true
+    },
+    "neural_scope/protocol.py": {
+      "filePath": "neural_scope/protocol.py",
+      "contentHash": "14749b936092bb73a9d5aca469bb932e68a627a2ef1d23a64de75d75764533cc",
+      "functions": [
+        {
+          "name": "pack_frame",
+          "params": [
+            "frame"
+          ],
+          "returnType": "bytes",
+          "exported": true,
+          "lineCount": 30
+        },
+        {
+          "name": "unpack_frame",
+          "params": [
+            "payload"
+          ],
+          "returnType": "ActivationFrame",
+          "exported": true,
+          "lineCount": 55
+        }
+      ],
+      "classes": [
+        {
+          "name": "ActivationFrame",
+          "methods": [],
+          "properties": [
+            "meta",
+            "neurons_u8",
+            "attention_u8",
+            "router_u8"
+          ],
+          "exported": true,
+          "lineCount": 7
+        }
+      ],
+      "imports": [
+        {
+          "source": "json",
+          "specifiers": [
+            "json"
+          ]
+        },
+        {
+          "source": "struct",
+          "specifiers": [
+            "struct"
+          ]
+        },
+        {
+          "source": "dataclasses",
+          "specifiers": [
+            "dataclass"
+          ]
+        },
+        {
+          "source": "typing",
+          "specifiers": [
+            "Any"
+          ]
+        },
+        {
+          "source": "numpy",
+          "specifiers": [
+            "np"
+          ]
+        }
+      ],
+      "exports": [
+        "ActivationFrame",
+        "pack_frame",
+        "unpack_frame"
+      ],
+      "totalLines": 131,
+      "hasStructuralAnalysis": true
+    },
+    "neural_scope/proxy.py": {
+      "filePath": "neural_scope/proxy.py",
+      "contentHash": "94d06774e2b0ba3a128f91b34342112a4859ac092ce4158a0138352eb1f3b9f0",
+      "functions": [
+        {
+          "name": "normalize_upstream_urls",
+          "params": [
+            "upstream_url",
+            "api_token"
+          ],
+          "returnType": "tuple[str, str]",
+          "exported": true,
+          "lineCount": 29
+        },
+        {
+          "name": "_safe_static_file",
+          "params": [
+            "rel_path"
+          ],
+          "returnType": "Path | None",
+          "exported": true,
+          "lineCount": 9
+        },
+        {
+          "name": "_ws_connect_kwargs",
+          "params": [
+            "api_token"
+          ],
+          "returnType": "dict[str, Any]",
+          "exported": true,
+          "lineCount": 16
+        },
+        {
+          "name": "create_proxy_app",
+          "params": [
+            "upstream_url",
+            "api_token",
+            "static_dir"
+          ],
+          "returnType": "FastAPI",
+          "exported": true,
+          "lineCount": 174
+        }
+      ],
+      "classes": [],
+      "imports": [
+        {
+          "source": "asyncio",
+          "specifiers": [
+            "asyncio"
+          ]
+        },
+        {
+          "source": "contextlib",
+          "specifiers": [
+            "asynccontextmanager"
+          ]
+        },
+        {
+          "source": "inspect",
+          "specifiers": [
+            "inspect"
+          ]
+        },
+        {
+          "source": "pathlib",
+          "specifiers": [
+            "Path"
+          ]
+        },
+        {
+          "source": "typing",
+          "specifiers": [
+            "Any"
+          ]
+        },
+        {
+          "source": "urllib.parse",
+          "specifiers": [
+            "urlencode",
+            "urlparse",
+            "urlunparse"
+          ]
+        },
+        {
+          "source": "fastapi",
+          "specifiers": [
+            "FastAPI",
+            "Request",
+            "Response",
+            "WebSocket",
+            "WebSocketDisconnect"
+          ]
+        },
+        {
+          "source": "fastapi.responses",
+          "specifiers": [
+            "FileResponse"
+          ]
+        },
+        {
+          "source": "httpx",
+          "specifiers": [
+            "httpx"
+          ]
+        },
+        {
+          "source": "websockets",
+          "specifiers": [
+            "websockets"
+          ]
+        },
+        {
+          "source": "websockets.exceptions",
+          "specifiers": [
+            "ConnectionClosed"
+          ]
+        },
+        {
+          "source": "neural_scope",
+          "specifiers": [
+            "__version__"
+          ]
+        },
+        {
+          "source": "json",
+          "specifiers": [
+            "json"
+          ]
+        }
+      ],
+      "exports": [
+        "normalize_upstream_urls",
+        "_safe_static_file",
+        "_ws_connect_kwargs",
+        "create_proxy_app"
+      ],
+      "totalLines": 257,
+      "hasStructuralAnalysis": true
+    },
+    "neural_scope/quant_moe.py": {
+      "filePath": "neural_scope/quant_moe.py",
+      "contentHash": "05120a9f29b83e95caf2e89c4a4497da5afa85299cf6d6ef26269dd66b57bf99",
+      "functions": [
+        {
+          "name": "_act_fn_accepts_pair",
+          "params": [
+            "act_fn"
+          ],
+          "returnType": "bool",
+          "exported": true,
+          "lineCount": 13
+        },
+        {
+          "name": "_is_fused_3d_experts_module",
+          "params": [
+            "module"
+          ],
+          "returnType": "bool",
+          "exported": true,
+          "lineCount": 12
+        },
+        {
+          "name": "_move_quant_state",
+          "params": [
+            "state",
+            "device"
+          ],
+          "returnType": "None",
+          "exported": true,
+          "lineCount": 14
+        },
+        {
+          "name": "replace_fused_moe_experts_with_nf4",
+          "params": [
+            "model",
+            "quantization_config",
+            "modules_to_not_convert"
+          ],
+          "returnType": "int",
+          "exported": true,
+          "lineCount": 25
+        },
+        {
+          "name": "enable_bnb_4bit_fused_moe",
+          "params": [],
+          "returnType": "Iterator[None]",
+          "exported": true,
+          "lineCount": 79
+        }
+      ],
+      "classes": [
+        {
+          "name": "NF4Experts3D",
+          "methods": [
+            "__init__",
+            "from_fused_experts",
+            "quantize_expert_param",
+            "_apply",
+            "_dequantize_expert",
+            "forward"
+          ],
+          "properties": [],
+          "exported": true,
+          "lineCount": 167
+        }
+      ],
+      "imports": [
+        {
+          "source": "contextlib",
+          "specifiers": [
+            "contextmanager"
+          ]
+        },
+        {
+          "source": "inspect",
+          "specifiers": [
+            "inspect"
+          ]
+        },
+        {
+          "source": "typing",
+          "specifiers": [
+            "Any",
+            "Iterator"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "torch.nn",
+          "specifiers": [
+            "nn"
+          ]
+        },
+        {
+          "source": "torch.nn.functional",
+          "specifiers": [
+            "F"
+          ]
+        },
+        {
+          "source": "bitsandbytes.functional",
+          "specifiers": [
+            "F_bnb"
+          ]
+        },
+        {
+          "source": "bitsandbytes.functional",
+          "specifiers": [
+            "F_bnb"
+          ]
+        },
+        {
+          "source": "transformers.quantizers.quantizers_utils",
+          "specifiers": [
+            "should_convert_module"
+          ]
+        },
+        {
+          "source": "transformers",
+          "specifiers": [
+            "transformers"
+          ]
+        },
+        {
+          "source": "transformers.integrations.bitsandbytes",
+          "specifiers": [
+            "Bnb4bitQuantize"
+          ]
+        },
+        {
+          "source": "transformers.quantizers.quantizer_bnb_4bit",
+          "specifiers": [
+            "Bnb4BitHfQuantizer"
+          ]
+        },
+        {
+          "source": "transformers.quantizers.quantizers_utils",
+          "specifiers": [
+            "get_module_from_name"
+          ]
+        }
+      ],
+      "exports": [
+        "_act_fn_accepts_pair",
+        "_is_fused_3d_experts_module",
+        "_move_quant_state",
+        "NF4Experts3D",
+        "replace_fused_moe_experts_with_nf4",
+        "enable_bnb_4bit_fused_moe"
+      ],
+      "totalLines": 355,
+      "hasStructuralAnalysis": true
+    },
+    "neural_scope/sae.py": {
+      "filePath": "neural_scope/sae.py",
+      "contentHash": "99162546a6cb6307c5f24507c1a730e77261c07f9f1eb711c24d32fc87f7fbd0",
+      "functions": [
+        {
+          "name": "_infer_layer_from_strings",
+          "params": [],
+          "returnType": "int | None",
+          "exported": true,
+          "lineCount": 15
+        },
+        {
+          "name": "_pick_tensor",
+          "params": [
+            "tensors"
+          ],
+          "returnType": "torch.Tensor | None",
+          "exported": true,
+          "lineCount": 9
+        },
+        {
+          "name": "_load_raw_state_dict",
+          "params": [
+            "path"
+          ],
+          "returnType": "dict[str, torch.Tensor]",
+          "exported": true,
+          "lineCount": 17
+        },
+        {
+          "name": "_load_optional_labels",
+          "params": [
+            "path"
+          ],
+          "returnType": "dict[int, str]",
+          "exported": true,
+          "lineCount": 22
+        },
+        {
+          "name": "build_toy_sae",
+          "params": [
+            "d_model",
+            "d_sae",
+            "layer",
+            "hook_target",
+            "top_k",
+            "device",
+            "dtype",
+            "seed"
+          ],
+          "returnType": "SparseAutoencoder",
+          "exported": true,
+          "lineCount": 39
+        },
+        {
+          "name": "load_sae_from_spec",
+          "params": [
+            "spec",
+            "expected_d_model",
+            "n_layers",
+            "device",
+            "dtype"
+          ],
+          "returnType": "SparseAutoencoder",
+          "exported": true,
+          "lineCount": 185
+        }
+      ],
+      "classes": [
+        {
+          "name": "SAESpec",
+          "methods": [
+            "from_payload",
+            "display_label"
+          ],
+          "properties": [
+            "source",
+            "repo_id",
+            "filename",
+            "layer",
+            "hook_target",
+            "architecture",
+            "top_k",
+            "d_sae",
+            "neuronpedia_model",
+            "neuronpedia_source",
+            "labels_path"
+          ],
+          "exported": true,
+          "lineCount": 75
+        },
+        {
+          "name": "SAESteerEntry",
+          "methods": [
+            "to_dict"
+          ],
+          "properties": [
+            "feature_id",
+            "mode",
+            "strength",
+            "label"
+          ],
+          "exported": true,
+          "lineCount": 15
+        },
+        {
+          "name": "SAESteeringManager",
+          "methods": [
+            "__init__",
+            "set_feature",
+            "remove_feature",
+            "clear",
+            "snapshot",
+            "summary",
+            "_summary_unlocked"
+          ],
+          "properties": [],
+          "exported": true,
+          "lineCount": 54
+        },
+        {
+          "name": "NeuronpediaLabelCache",
+          "methods": [
+            "__init__",
+            "get_cached",
+            "fetch_missing"
+          ],
+          "properties": [],
+          "exported": true,
+          "lineCount": 63
+        },
+        {
+          "name": "SparseAutoencoder",
+          "methods": [
+            "__init__",
+            "reset_session",
+            "info",
+            "label_for",
+            "encode",
+            "decode",
+            "compute_steering_delta",
+            "analyze_token"
+          ],
+          "properties": [],
+          "exported": true,
+          "lineCount": 218
+        },
+        {
+          "name": "DemoSAEAnalyzer",
+          "methods": [
+            "__init__",
+            "reset_session",
+            "info",
+            "analyze_demo_token"
+          ],
+          "properties": [],
+          "exported": true,
+          "lineCount": 128
+        }
+      ],
+      "imports": [
+        {
+          "source": "asyncio",
+          "specifiers": [
+            "asyncio"
+          ]
+        },
+        {
+          "source": "dataclasses",
+          "specifiers": [
+            "dataclass"
+          ]
+        },
+        {
+          "source": "json",
+          "specifiers": [
+            "json"
+          ]
+        },
+        {
+          "source": "math",
+          "specifiers": [
+            "math"
+          ]
+        },
+        {
+          "source": "pathlib",
+          "specifiers": [
+            "Path"
+          ]
+        },
+        {
+          "source": "re",
+          "specifiers": [
+            "re"
+          ]
+        },
+        {
+          "source": "threading",
+          "specifiers": [
+            "threading"
+          ]
+        },
+        {
+          "source": "typing",
+          "specifiers": [
+            "Any"
+          ]
+        },
+        {
+          "source": "httpx",
+          "specifiers": [
+            "httpx"
+          ]
+        },
+        {
+          "source": "numpy",
+          "specifiers": [
+            "np"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "torch.nn",
+          "specifiers": [
+            "nn"
+          ]
+        },
+        {
+          "source": "torch.nn.functional",
+          "specifiers": [
+            "F"
+          ]
+        },
+        {
+          "source": "safetensors.torch",
+          "specifiers": [
+            "load_file"
+          ]
+        },
+        {
+          "source": "huggingface_hub",
+          "specifiers": [
+            "hf_hub_download"
+          ]
+        }
+      ],
+      "exports": [
+        "SAESpec",
+        "SAESteerEntry",
+        "SAESteeringManager",
+        "NeuronpediaLabelCache",
+        "_infer_layer_from_strings",
+        "_pick_tensor",
+        "_load_raw_state_dict",
+        "_load_optional_labels",
+        "SparseAutoencoder",
+        "build_toy_sae",
+        "load_sae_from_spec",
+        "DemoSAEAnalyzer"
+      ],
+      "totalLines": 1019,
+      "hasStructuralAnalysis": true
+    },
+    "neural_scope/server.py": {
+      "filePath": "neural_scope/server.py",
+      "contentHash": "23e3304ed01284fcccb9ebb3d60a886c03d7ef880f922b6cfa429d43f724f98d",
+      "functions": [
+        {
+          "name": "_extract_http_token",
+          "params": [
+            "request"
+          ],
+          "returnType": "str | None",
+          "exported": true,
+          "lineCount": 9
+        },
+        {
+          "name": "_extract_ws_token",
+          "params": [
+            "ws"
+          ],
+          "returnType": "str | None",
+          "exported": true,
+          "lineCount": 9
+        },
+        {
+          "name": "_token_matches",
+          "params": [
+            "provided",
+            "expected"
+          ],
+          "returnType": "bool",
+          "exported": true,
+          "lineCount": 6
+        },
+        {
+          "name": "create_app",
+          "params": [
+            "engine",
+            "allow_model_switch",
+            "api_token",
+            "engine_factory"
+          ],
+          "returnType": "FastAPI",
+          "exported": true,
+          "lineCount": 515
+        }
+      ],
+      "classes": [],
+      "imports": [
+        {
+          "source": "asyncio",
+          "specifiers": [
+            "asyncio"
+          ]
+        },
+        {
+          "source": "collections",
+          "specifiers": [
+            "deque"
+          ]
+        },
+        {
+          "source": "collections.abc",
+          "specifiers": [
+            "Callable"
+          ]
+        },
+        {
+          "source": "json",
+          "specifiers": [
+            "json"
+          ]
+        },
+        {
+          "source": "pathlib",
+          "specifiers": [
+            "Path"
+          ]
+        },
+        {
+          "source": "secrets",
+          "specifiers": [
+            "secrets"
+          ]
+        },
+        {
+          "source": "typing",
+          "specifiers": [
+            "Any"
+          ]
+        },
+        {
+          "source": "numpy",
+          "specifiers": [
+            "np"
+          ]
+        },
+        {
+          "source": "fastapi",
+          "specifiers": [
+            "FastAPI",
+            "HTTPException",
+            "Request",
+            "WebSocket",
+            "WebSocketDisconnect"
+          ]
+        },
+        {
+          "source": "fastapi.responses",
+          "specifiers": [
+            "FileResponse"
+          ]
+        },
+        {
+          "source": "fastapi.staticfiles",
+          "specifiers": [
+            "StaticFiles"
+          ]
+        },
+        {
+          "source": "neural_scope",
+          "specifiers": [
+            "__version__"
+          ]
+        },
+        {
+          "source": "neural_scope.engine",
+          "specifiers": [
+            "GenerationConfig",
+            "LiveControls"
+          ]
+        },
+        {
+          "source": "neural_scope.manager",
+          "specifiers": [
+            "EngineManager",
+            "EngineSpec",
+            "build_engine"
+          ]
+        },
+        {
+          "source": "neural_scope.protocol",
+          "specifiers": [
+            "ActivationFrame",
+            "pack_frame"
+          ]
+        },
+        {
+          "source": "neural_scope.sae",
+          "specifiers": [
+            "NeuronpediaLabelCache",
+            "SAESpec",
+            "SAESteeringManager"
+          ]
+        },
+        {
+          "source": "neural_scope.steering",
+          "specifiers": [
+            "SteeringManager"
+          ]
+        },
+        {
+          "source": "neural_scope.topology",
+          "specifiers": [
+            "compute_coactivation_topology",
+            "serialize_topology_payload"
+          ]
+        }
+      ],
+      "exports": [
+        "_extract_http_token",
+        "_extract_ws_token",
+        "_token_matches",
+        "create_app"
+      ],
+      "totalLines": 575,
+      "hasStructuralAnalysis": true
+    },
+    "neural_scope/static/app.js": {
+      "filePath": "neural_scope/static/app.js",
+      "contentHash": "6ae9ab5b4e7618b34fd5b2cc0823341d71e89542042bbe42ba6008e9eb3b6151",
+      "functions": [
+        {
+          "name": "$",
+          "params": [
+            "id"
+          ],
+          "exported": false,
+          "lineCount": 1
+        },
+        {
+          "name": "decodeBase64Int32",
+          "params": [
+            "b64"
+          ],
+          "exported": false,
+          "lineCount": 17
+        },
+        {
+          "name": "isMoELayer",
+          "params": [
+            "moe",
+            "layer"
+          ],
+          "exported": false,
+          "lineCount": 6
+        },
+        {
+          "name": "getFrameNeuronSource",
+          "params": [
+            "meta"
+          ],
+          "exported": false,
+          "lineCount": 4
+        },
+        {
+          "name": "getActiveNeuronTarget",
+          "params": [],
+          "exported": false,
+          "lineCount": 10
+        },
+        {
+          "name": "isScaledMoEWeights",
+          "params": [
+            "moe",
+            "rowWeights"
+          ],
+          "exported": false,
+          "lineCount": 16
+        },
+        {
+          "name": "formatMoEWeight",
+          "params": [
+            "w",
+            "moe",
+            "rowWeights"
+          ],
+          "exported": false,
+          "lineCount": 7
+        },
+        {
+          "name": "getVisitMeta",
+          "params": [
+            "visitIdx"
+          ],
+          "exported": false,
+          "lineCount": 6
+        },
+        {
+          "name": "formatLayerLabel",
+          "params": [
+            "visitIdx"
+          ],
+          "exported": false,
+          "lineCount": 8
+        },
+        {
+          "name": "getSiblingVisits",
+          "params": [
+            "visitIdx"
+          ],
+          "exported": false,
+          "lineCount": 17
+        },
+        {
+          "name": "resolvePinnedVisits",
+          "params": [
+            "pinned"
+          ],
+          "exported": false,
+          "lineCount": 5
+        },
+        {
+          "name": "syncRailSiblingHighlights",
+          "params": [],
+          "exported": false,
+          "lineCount": 10
+        },
+        {
+          "name": "codaModeDisplayLabel",
+          "params": [
+            "mode"
+          ],
+          "exported": false,
+          "lineCount": 5
+        },
+        {
+          "name": "setCodaLensMode",
+          "params": [
+            "mode"
+          ],
+          "exported": false,
+          "lineCount": 13
+        },
+        {
+          "name": "defaultHudText",
+          "params": [],
+          "exported": false,
+          "lineCount": 44
+        },
+        {
+          "name": "neuronRenderer.arguments[1].onHover",
+          "params": [
+            "info"
+          ],
+          "exported": false,
+          "lineCount": 11
+        },
+        {
+          "name": "neuronRenderer.arguments[1].onLayerClick",
+          "params": [
+            "layer"
+          ],
+          "exported": false,
+          "lineCount": 3
+        },
+        {
+          "name": "neuronRenderer.arguments[1].onBrushStroke",
+          "params": [
+            "entries"
+          ],
+          "exported": false,
+          "lineCount": 3
+        },
+        {
+          "name": "moeRenderer.arguments[1].onHover",
+          "params": [
+            "info"
+          ],
+          "exported": false,
+          "lineCount": 17
+        },
+        {
+          "name": "moeRenderer.arguments[1].onExpertClick",
+          "params": [
+            "layer",
+            "expert"
+          ],
+          "exported": false,
+          "lineCount": 11
+        },
+        {
+          "name": "moeRenderer.arguments[1].onLayerClick",
+          "params": [
+            "layer"
+          ],
+          "exported": false,
+          "lineCount": 3
+        },
+        {
+          "name": "lensRenderer.arguments[1].onHover",
+          "params": [
+            "info"
+          ],
+          "exported": false,
+          "lineCount": 24
+        },
+        {
+          "name": "lensRenderer.arguments[1].onLayerClick",
+          "params": [
+            "layer"
+          ],
+          "exported": false,
+          "lineCount": 3
+        },
+        {
+          "name": "lensRenderer.arguments[1].onCellClick",
+          "params": [
+            "layer",
+            "frameIdx"
+          ],
+          "exported": false,
+          "lineCount": 6
+        },
+        {
+          "name": "lensRenderer.arguments[1].onViewportChange",
+          "params": [],
+          "exported": false,
+          "lineCount": 3
+        },
+        {
+          "name": "saeRenderer.arguments[1].onHover",
+          "params": [
+            "hit"
+          ],
+          "exported": false,
+          "lineCount": 9
+        },
+        {
+          "name": "saeRenderer.arguments[1].onSelectFeature",
+          "params": [
+            "fid",
+            "label"
+          ],
+          "exported": false,
+          "lineCount": 7
+        },
+        {
+          "name": "saeRenderer.arguments[1].onSelectFrame",
+          "params": [
+            "frameIdx"
+          ],
+          "exported": false,
+          "lineCount": 5
+        },
+        {
+          "name": "saeRenderer.arguments[1].onOpenSaeModal",
+          "params": [],
+          "exported": false,
+          "lineCount": 3
+        },
+        {
+          "name": "attnRenderer.onSelectToken",
+          "params": [
+            "tokenIndex"
+          ],
+          "exported": false,
+          "lineCount": 8
+        },
+        {
+          "name": "attnRenderer.onSelectHead",
+          "params": [
+            "headMode"
+          ],
+          "exported": false,
+          "lineCount": 3
+        },
+        {
+          "name": "syncHideSinkUI",
+          "params": [],
+          "exported": false,
+          "lineCount": 15
+        },
+        {
+          "name": "setConnStatus",
+          "params": [
+            "status",
+            "label"
+          ],
+          "exported": false,
+          "lineCount": 4
+        },
+        {
+          "name": "updateLegend",
+          "params": [],
+          "exported": false,
+          "lineCount": 30
+        },
+        {
+          "name": "syncLayerRailViewport",
+          "params": [],
+          "exported": false,
+          "lineCount": 15
+        },
+        {
+          "name": "syncSourceAndNormButtons",
+          "params": [
+            "frame"
+          ],
+          "exported": false,
+          "lineCount": 31
+        },
+        {
+          "name": "stopOrbitLoop",
+          "params": [],
+          "exported": false,
+          "lineCount": 7
+        },
+        {
+          "name": "tickOrbit",
+          "params": [
+            "ts"
+          ],
+          "exported": false,
+          "lineCount": 29
+        },
+        {
+          "name": "setAutoOrbit",
+          "params": [
+            "enabled"
+          ],
+          "exported": false,
+          "lineCount": 19
+        },
+        {
+          "name": "setViewMode",
+          "params": [
+            "nextMode"
+          ],
+          "exported": false,
+          "lineCount": 16
+        },
+        {
+          "name": "syncTopologyButtons",
+          "params": [],
+          "exported": false,
+          "lineCount": 5
+        },
+        {
+          "name": "applyActiveTopology",
+          "params": [],
+          "exported": false,
+          "lineCount": 18
+        },
+        {
+          "name": "setTopologyMode",
+          "params": [
+            "mode"
+          ],
+          "exported": false,
+          "lineCount": 32
+        },
+        {
+          "name": "handleTopologyMessage",
+          "params": [
+            "msg"
+          ],
+          "exported": false,
+          "lineCount": 21
+        },
+        {
+          "name": "ensureSteerOverlay",
+          "params": [
+            "target"
+          ],
+          "exported": false,
+          "lineCount": 14
+        },
+        {
+          "name": "syncSteeringOverlayToRenderer",
+          "params": [],
+          "exported": false,
+          "lineCount": 10
+        },
+        {
+          "name": "recomputeLocalSteerSummary",
+          "params": [],
+          "exported": false,
+          "lineCount": 13
+        },
+        {
+          "name": "syncSteeringUI",
+          "params": [],
+          "exported": false,
+          "lineCount": 43
+        },
+        {
+          "name": "setBrushEnabled",
+          "params": [
+            "enabled"
+          ],
+          "exported": false,
+          "lineCount": 7
+        },
+        {
+          "name": "setBrushMode",
+          "params": [
+            "mode"
+          ],
+          "exported": false,
+          "lineCount": 10
+        },
+        {
+          "name": "handleBrushStroke",
+          "params": [
+            "entries"
+          ],
+          "exported": false,
+          "lineCount": 28
+        },
+        {
+          "name": "clearSteering",
+          "params": [],
+          "exported": false,
+          "lineCount": 14
+        },
+        {
+          "name": "syncSaeBadge",
+          "params": [],
+          "exported": false,
+          "lineCount": 22
+        },
+        {
+          "name": "syncPrimaryCanvasVisibility",
+          "params": [],
+          "exported": false,
+          "lineCount": 96
+        },
+        {
+          "name": "setSource",
+          "params": [
+            "src"
+          ],
+          "exported": false,
+          "lineCount": 37
+        },
+        {
+          "name": "installPresets",
+          "params": [
+            "presets"
+          ],
+          "exported": false,
+          "lineCount": 17
+        },
+        {
+          "name": "configurePresetsForModel",
+          "params": [
+            "isMoE"
+          ],
+          "exported": false,
+          "lineCount": 15
+        },
+        {
+          "name": "resetSessionForModelSwitch",
+          "params": [],
+          "exported": false,
+          "lineCount": 50
+        },
+        {
+          "name": "populateModelSelectors",
+          "params": [
+            "info"
+          ],
+          "exported": false,
+          "lineCount": 315
+        },
+        {
+          "name": "setSelectedLayer",
+          "params": [
+            "layer"
+          ],
+          "exported": false,
+          "lineCount": 31
+        },
+        {
+          "name": "computePinnedExpertHits",
+          "params": [
+            "pinned"
+          ],
+          "exported": false,
+          "lineCount": 19
+        },
+        {
+          "name": "formatPinnedExpertTag",
+          "params": [
+            "pinned"
+          ],
+          "exported": false,
+          "lineCount": 10
+        },
+        {
+          "name": "setPinnedExpert",
+          "params": [
+            "pinned"
+          ],
+          "exported": false,
+          "lineCount": 50
+        },
+        {
+          "name": "resolveSaeLabel",
+          "params": [
+            "featureId"
+          ],
+          "exported": false,
+          "lineCount": 6
+        },
+        {
+          "name": "resolveSaeUrl",
+          "params": [
+            "featureId"
+          ],
+          "exported": false,
+          "lineCount": 5
+        },
+        {
+          "name": "computePinnedSaeHits",
+          "params": [
+            "featureId"
+          ],
+          "exported": false,
+          "lineCount": 16
+        },
+        {
+          "name": "setPinnedSaeFeature",
+          "params": [
+            "featureId"
+          ],
+          "exported": false,
+          "lineCount": 33
+        },
+        {
+          "name": "setHeadMode",
+          "params": [
+            "mode"
+          ],
+          "exported": false,
+          "lineCount": 7
+        },
+        {
+          "name": "updateAttnScopeLabel",
+          "params": [],
+          "exported": false,
+          "lineCount": 24
+        },
+        {
+          "name": "updateLayerRail",
+          "params": [
+            "frame"
+          ],
+          "exported": false,
+          "lineCount": 99
+        },
+        {
+          "name": "computeCumulativeCountsUpTo",
+          "params": [
+            "endIdx"
+          ],
+          "exported": false,
+          "lineCount": 24
+        },
+        {
+          "name": "renderLogits",
+          "params": [
+            "frame"
+          ],
+          "exported": false,
+          "lineCount": 131
+        },
+        {
+          "name": "renderLoopInspector",
+          "params": [
+            "frame"
+          ],
+          "exported": false,
+          "lineCount": 118
+        },
+        {
+          "name": "renderTopSpikes",
+          "params": [
+            "topNeurons",
+            "normMode"
+          ],
+          "exported": false,
+          "lineCount": 31
+        },
+        {
+          "name": "renderMoEInspector",
+          "params": [
+            "frame"
+          ],
+          "exported": false,
+          "lineCount": 134
+        },
+        {
+          "name": "renderTranscript",
+          "params": [
+            "activeTokenIndex"
+          ],
+          "exported": false,
+          "lineCount": 38
+        },
+        {
+          "name": "syncSaeSteerStrip",
+          "params": [],
+          "exported": false,
+          "lineCount": 24
+        },
+        {
+          "name": "renderSAEInspector",
+          "params": [
+            "frame"
+          ],
+          "exported": false,
+          "lineCount": 122
+        },
+        {
+          "name": "showFrameAt",
+          "params": [
+            "index"
+          ],
+          "exported": false,
+          "lineCount": 157
+        },
+        {
+          "name": "sendJson",
+          "params": [
+            "obj"
+          ],
+          "exported": false,
+          "lineCount": 5
+        },
+        {
+          "name": "escapeHtml",
+          "params": [
+            "text"
+          ],
+          "exported": false,
+          "lineCount": 8
+        },
+        {
+          "name": "apiHeaders",
+          "params": [],
+          "exported": false,
+          "lineCount": 7
+        },
+        {
+          "name": "setModelModalStatus",
+          "params": [
+            "text"
+          ],
+          "exported": false,
+          "lineCount": 10
+        },
+        {
+          "name": "formatHardwareBadge",
+          "params": [
+            "hw"
+          ],
+          "exported": false,
+          "lineCount": 16
+        },
+        {
+          "name": "renderModelsModal",
+          "params": [
+            "catalog"
+          ],
+          "exported": false,
+          "lineCount": 71
+        },
+        {
+          "name": "fetchModelsCatalog",
+          "params": [],
+          "exported": false,
+          "lineCount": 28
+        },
+        {
+          "name": "openModelModal",
+          "params": [],
+          "exported": false,
+          "lineCount": 8
+        },
+        {
+          "name": "closeModelModal",
+          "params": [],
+          "exported": false,
+          "lineCount": 4
+        },
+        {
+          "name": "requestModelSwitch",
+          "params": [
+            "payload"
+          ],
+          "exported": false,
+          "lineCount": 49
+        },
+        {
+          "name": "setSaeModalStatus",
+          "params": [
+            "text"
+          ],
+          "exported": false,
+          "lineCount": 10
+        },
+        {
+          "name": "renderSaeModal",
+          "params": [
+            "catalog"
+          ],
+          "exported": false,
+          "lineCount": 73
+        },
+        {
+          "name": "fetchSaeCatalog",
+          "params": [],
+          "exported": false,
+          "lineCount": 17
+        },
+        {
+          "name": "openSaeModal",
+          "params": [],
+          "exported": false,
+          "lineCount": 9
+        },
+        {
+          "name": "closeSaeModal",
+          "params": [],
+          "exported": false,
+          "lineCount": 4
+        },
+        {
+          "name": "requestSaeLoad",
+          "params": [
+            "payload"
+          ],
+          "exported": false,
+          "lineCount": 39
+        },
+        {
+          "name": "requestSaeUnload",
+          "params": [],
+          "exported": false,
+          "lineCount": 24
+        },
+        {
+          "name": "toggleSaeSteering",
+          "params": [
+            "featureId",
+            "mode"
+          ],
+          "exported": false,
+          "lineCount": 17
+        },
+        {
+          "name": "clearSaeSteering",
+          "params": [],
+          "exported": false,
+          "lineCount": 9
+        },
+        {
+          "name": "connectWebSocket",
+          "params": [],
+          "exported": false,
+          "lineCount": 235
+        },
+        {
+          "name": "updateTransportButtons",
+          "params": [],
+          "exported": false,
+          "lineCount": 7
+        },
+        {
+          "name": "triggerGenerate",
+          "params": [],
+          "exported": false,
+          "lineCount": 20
+        }
+      ],
+      "classes": [],
+      "imports": [
+        {
+          "source": "/static/attention_arcs.js",
+          "specifiers": [
+            "AttentionArcRenderer"
+          ]
+        },
+        {
+          "source": "/static/logit_lens.js",
+          "specifiers": [
+            "LogitLensRenderer",
+            "drawLensSparkline",
+            "formatLensToken"
+          ]
+        },
+        {
+          "source": "/static/moe_viz.js",
+          "specifiers": [
+            "MoERoutingRenderer"
+          ]
+        },
+        {
+          "source": "/static/protocol.js",
+          "specifiers": [
+            "decodeBinaryFrame"
+          ]
+        },
+        {
+          "source": "/static/sae_viz.js",
+          "specifiers": [
+            "SAERenderer"
+          ]
+        },
+        {
+          "source": "/static/webgl_neurons.js",
+          "specifiers": [
+            "NeuronWebGLRenderer",
+            "STEER_CODE"
+          ]
+        }
+      ],
+      "exports": [],
+      "totalLines": 3930,
+      "hasStructuralAnalysis": true
+    },
+    "neural_scope/static/attention_arcs.js": {
+      "filePath": "neural_scope/static/attention_arcs.js",
+      "contentHash": "9137759c0136a479ba5e7d3c620d550296cea2120ab980572cfb255c49ac64e7",
+      "functions": [],
+      "classes": [
+        {
+          "name": "AttentionArcRenderer",
+          "methods": [
+            "constructor",
+            "setHighlightedTokens",
+            "resize",
+            "setPromptTokens",
+            "appendToken",
+            "syncTokens",
+            "_formatTokenLabel",
+            "_createTokenChip",
+            "_rebuildTokenRail",
+            "setFrame",
+            "refresh",
+            "_computeWeights",
+            "_renderHeadStrip",
+            "_updateTokenChipStates",
+            "renderArcs"
+          ],
+          "properties": [],
+          "exported": true,
+          "lineCount": 448
+        }
+      ],
+      "imports": [],
+      "exports": [
+        "AttentionArcRenderer"
+      ],
+      "totalLines": 460,
+      "hasStructuralAnalysis": true
+    },
+    "neural_scope/static/index.html": {
+      "filePath": "neural_scope/static/index.html",
+      "contentHash": "5099fa9ef3aac2a91b381e1ad588c69cfe79aed6294b88726546be37078fe38c",
+      "functions": [],
+      "classes": [],
+      "imports": [],
+      "exports": [],
+      "totalLines": 540,
+      "hasStructuralAnalysis": false
+    },
+    "neural_scope/static/logit_lens.js": {
+      "filePath": "neural_scope/static/logit_lens.js",
+      "contentHash": "3816a06315afd1df5701df2699b1a79faffd1bd166a1752e46228c49c3ef74c0",
+      "functions": [
+        {
+          "name": "clamp",
+          "params": [
+            "v",
+            "lo",
+            "hi"
+          ],
+          "exported": false,
+          "lineCount": 3
+        },
+        {
+          "name": "lerp",
+          "params": [
+            "a",
+            "b",
+            "t"
+          ],
+          "exported": false,
+          "lineCount": 3
+        },
+        {
+          "name": "formatLensToken",
+          "params": [
+            "raw"
+          ],
+          "exported": true,
+          "lineCount": 7
+        },
+        {
+          "name": "sampleHeatColor",
+          "params": [
+            "t",
+            "scheme"
+          ],
+          "exported": false,
+          "lineCount": 37
+        },
+        {
+          "name": "rgba",
+          "params": [
+            "rgb"
+          ],
+          "exported": false,
+          "lineCount": 3
+        },
+        {
+          "name": "drawTruncatedText",
+          "params": [
+            "ctx",
+            "text",
+            "x",
+            "y",
+            "maxW"
+          ],
+          "exported": false,
+          "lineCount": 13
+        },
+        {
+          "name": "drawLensSparkline",
+          "params": [
+            "canvas",
+            "lens"
+          ],
+          "exported": true,
+          "lineCount": 122
+        }
+      ],
+      "classes": [
+        {
+          "name": "LogitLensRenderer",
+          "methods": [
+            "constructor",
+            "_emitViewportChange",
+            "setState",
+            "resetView",
+            "resize",
+            "_getLayout",
+            "_getVisibleLayerRange",
+            "_getGridTokenRange",
+            "render",
+            "_renderCascade",
+            "_renderGrid",
+            "_hitTest",
+            "_hasLoadedLensFrame",
+            "_bindEvents"
+          ],
+          "properties": [],
+          "exported": true,
+          "lineCount": 827
+        }
+      ],
+      "imports": [],
+      "exports": [
+        "formatLensToken",
+        "LogitLensRenderer",
+        "drawLensSparkline"
+      ],
+      "totalLines": 1042,
+      "hasStructuralAnalysis": true
+    },
+    "neural_scope/static/moe_viz.js": {
+      "filePath": "neural_scope/static/moe_viz.js",
+      "contentHash": "0b6a99f50d44281ea804aa3a17111f1c476372734d68fac78bae37c8b64a425e",
+      "functions": [
+        {
+          "name": "lerp",
+          "params": [
+            "a",
+            "b",
+            "t"
+          ],
+          "exported": false,
+          "lineCount": 3
+        },
+        {
+          "name": "clamp",
+          "params": [
+            "v",
+            "lo",
+            "hi"
+          ],
+          "exported": false,
+          "lineCount": 3
+        },
+        {
+          "name": "samplePalette",
+          "params": [
+            "t",
+            "cmap"
+          ],
+          "exported": false,
+          "lineCount": 43
+        },
+        {
+          "name": "rgbStr",
+          "params": [
+            "rgb"
+          ],
+          "exported": false,
+          "lineCount": 3
+        }
+      ],
+      "classes": [
+        {
+          "name": "MoERoutingRenderer",
+          "methods": [
+            "constructor",
+            "_isMoELayer",
+            "_ensureBuffers",
+            "setFrame",
+            "clearTrail",
+            "reset",
+            "resetView",
+            "focusExpert",
+            "resize",
+            "render",
+            "_get2DLayout",
+            "_render2D",
+            "_gridDimsForExperts",
+            "_project3D",
+            "_render3D",
+            "_hitTest2D",
+            "_bindEvents"
+          ],
+          "properties": [],
+          "exported": true,
+          "lineCount": 954
+        }
+      ],
+      "imports": [],
+      "exports": [
+        "MoERoutingRenderer"
+      ],
+      "totalLines": 1027,
+      "hasStructuralAnalysis": true
+    },
+    "neural_scope/static/protocol.js": {
+      "filePath": "neural_scope/static/protocol.js",
+      "contentHash": "dd10bcf7938683bb06813d8fe8ebe14ef972057f3215cd2935465c0e4b525e13",
+      "functions": [
+        {
+          "name": "decodeBinaryFrame",
+          "params": [
+            "buffer"
+          ],
+          "exported": true,
+          "lineCount": 27
+        }
+      ],
+      "classes": [],
+      "imports": [],
+      "exports": [
+        "decodeBinaryFrame"
+      ],
+      "totalLines": 43,
+      "hasStructuralAnalysis": true
+    },
+    "neural_scope/static/sae_viz.js": {
+      "filePath": "neural_scope/static/sae_viz.js",
+      "contentHash": "c50b02d3d9bd21a3fae8af6871f89cac776664c0d79386d039a7f842d0ae4153",
+      "functions": [
+        {
+          "name": "truncLabel",
+          "params": [
+            "text"
+          ],
+          "exported": false,
+          "lineCount": 5
+        },
+        {
+          "name": "heatColor",
+          "params": [
+            "norm"
+          ],
+          "exported": false,
+          "lineCount": 16
+        }
+      ],
+      "classes": [
+        {
+          "name": "SAERenderer",
+          "methods": [
+            "constructor",
+            "_bindEvents",
+            "_hitTest",
+            "resize",
+            "setState",
+            "resolveLabel",
+            "render",
+            "_renderEmptyState",
+            "_renderHeaderStrip",
+            "_renderConcepts",
+            "_renderTimeline"
+          ],
+          "properties": [],
+          "exported": true,
+          "lineCount": 404
+        }
+      ],
+      "imports": [],
+      "exports": [
+        "SAERenderer"
+      ],
+      "totalLines": 438,
+      "hasStructuralAnalysis": true
+    },
+    "neural_scope/static/styles.css": {
+      "filePath": "neural_scope/static/styles.css",
+      "contentHash": "a9adb43a81502a97a9e72e3d86c1325e03249ceb7fb827527cf8c1873f27564f",
+      "functions": [],
+      "classes": [],
+      "imports": [],
+      "exports": [],
+      "totalLines": 2060,
+      "hasStructuralAnalysis": false
+    },
+    "neural_scope/static/webgl_neurons.js": {
+      "filePath": "neural_scope/static/webgl_neurons.js",
+      "contentHash": "61da9f0613920ee748f20bd853a00ede2dad762c4841d2c99768470cda0732ed",
+      "functions": [
+        {
+          "name": "compileShader",
+          "params": [
+            "gl",
+            "type",
+            "source"
+          ],
+          "exported": false,
+          "lineCount": 11
+        },
+        {
+          "name": "createProgram",
+          "params": [
+            "gl",
+            "vsSrc",
+            "fsSrc"
+          ],
+          "exported": false,
+          "lineCount": 14
+        }
+      ],
+      "classes": [
+        {
+          "name": "NeuronWebGLRenderer",
+          "methods": [
+            "constructor",
+            "_initGL",
+            "_createR8Texture",
+            "_ensureTextureSize",
+            "_hasActivePerm",
+            "displayToCanonical",
+            "canonicalToDisplay",
+            "setPermutation",
+            "_applyPermutation",
+            "_downsamplePeakIfNeeded",
+            "_downsampleMaxIfNeeded",
+            "_uploadCurrentDataOnly",
+            "setSteeringOverlay",
+            "_uploadSteerTexture",
+            "updateFrame",
+            "clearTrail",
+            "reset",
+            "focusNeuron",
+            "resetView",
+            "resize",
+            "render",
+            "_renderFallback2D",
+            "raycast3DSlab",
+            "_paint2DAt",
+            "_paint3DAt",
+            "_bindEvents"
+          ],
+          "properties": [],
+          "exported": true,
+          "lineCount": 888
+        }
+      ],
+      "imports": [],
+      "exports": [
+        "STEER_CODE",
+        "NeuronWebGLRenderer"
+      ],
+      "totalLines": 1324,
+      "hasStructuralAnalysis": true
+    },
+    "neural_scope/steering.py": {
+      "filePath": "neural_scope/steering.py",
+      "contentHash": "91015b0aa5ce595323cca1ad6585490d2a865190d7912dbbca73cb5f419b141e",
+      "functions": [
+        {
+          "name": "apply_steering_numpy",
+          "params": [
+            "grid",
+            "snapshot",
+            "target",
+            "propagate_ripple"
+          ],
+          "returnType": "np.ndarray",
+          "exported": true,
+          "lineCount": 40
+        }
+      ],
+      "classes": [
+        {
+          "name": "LayerSteeringSpec",
+          "methods": [],
+          "properties": [
+            "add_idx",
+            "add_sigma",
+            "ablate_idx",
+            "all_idx"
+          ],
+          "exported": true,
+          "lineCount": 7
+        },
+        {
+          "name": "SteeringSnapshot",
+          "methods": [
+            "is_empty",
+            "summary"
+          ],
+          "properties": [
+            "version",
+            "by_target",
+            "active_count",
+            "mlp_count",
+            "residual_count",
+            "layers"
+          ],
+          "exported": true,
+          "lineCount": 23
+        },
+        {
+          "name": "SteeringManager",
+          "methods": [
+            "__init__",
+            "snapshot",
+            "summary",
+            "_rebuild_locked",
+            "_apply_entry_locked",
+            "paint",
+            "set_entries",
+            "clear"
+          ],
+          "properties": [],
+          "exported": true,
+          "lineCount": 125
+        }
+      ],
+      "imports": [
+        {
+          "source": "threading",
+          "specifiers": [
+            "threading"
+          ]
+        },
+        {
+          "source": "dataclasses",
+          "specifiers": [
+            "dataclass",
+            "field"
+          ]
+        },
+        {
+          "source": "typing",
+          "specifiers": [
+            "Any"
+          ]
+        },
+        {
+          "source": "numpy",
+          "specifiers": [
+            "np"
+          ]
+        }
+      ],
+      "exports": [
+        "LayerSteeringSpec",
+        "SteeringSnapshot",
+        "SteeringManager",
+        "apply_steering_numpy"
+      ],
+      "totalLines": 232,
+      "hasStructuralAnalysis": true
+    },
+    "neural_scope/topology.py": {
+      "filePath": "neural_scope/topology.py",
+      "contentHash": "9d5fd43dfa0be27a02da4dd5a992e1cac2d96f664f7968aef0c5a25117d98acf",
+      "functions": [
+        {
+          "name": "_fast_top2_svd",
+          "params": [
+            "mat",
+            "seed",
+            "n_iter"
+          ],
+          "returnType": "tuple[np.ndarray, np.ndarray]",
+          "exported": true,
+          "lineCount": 64
+        },
+        {
+          "name": "_align_subspace_2d",
+          "params": [
+            "u_cur",
+            "v_cur",
+            "u_ref"
+          ],
+          "returnType": "tuple[np.ndarray, np.ndarray]",
+          "exported": true,
+          "lineCount": 25
+        },
+        {
+          "name": "compute_2d_cortical_order",
+          "params": [
+            "coords_2d",
+            "cols"
+          ],
+          "returnType": "np.ndarray",
+          "exported": true,
+          "lineCount": 29
+        },
+        {
+          "name": "_extract_linear_weight_fp32",
+          "params": [
+            "module"
+          ],
+          "returnType": "np.ndarray | None",
+          "exported": true,
+          "lineCount": 24
+        },
+        {
+          "name": "_find_up_proj",
+          "params": [
+            "layer"
+          ],
+          "returnType": "Any | None",
+          "exported": true,
+          "lineCount": 11
+        },
+        {
+          "name": "_normalize_columns",
+          "params": [
+            "mat"
+          ],
+          "returnType": "np.ndarray",
+          "exported": true,
+          "lineCount": 4
+        },
+        {
+          "name": "compute_model_weight_topology",
+          "params": [
+            "model",
+            "hook_bank",
+            "source",
+            "cols"
+          ],
+          "returnType": "dict[str, Any]",
+          "exported": true,
+          "lineCount": 163
+        },
+        {
+          "name": "compute_coactivation_topology",
+          "params": [
+            "frames_u8",
+            "cols"
+          ],
+          "returnType": "dict[str, Any]",
+          "exported": true,
+          "lineCount": 41
+        },
+        {
+          "name": "serialize_topology_payload",
+          "params": [
+            "topo"
+          ],
+          "returnType": "dict[str, Any]",
+          "exported": true,
+          "lineCount": 25
+        }
+      ],
+      "classes": [],
+      "imports": [
+        {
+          "source": "logging",
+          "specifiers": [
+            "logging"
+          ]
+        },
+        {
+          "source": "math",
+          "specifiers": [
+            "math"
+          ]
+        },
+        {
+          "source": "typing",
+          "specifiers": [
+            "Any"
+          ]
+        },
+        {
+          "source": "numpy",
+          "specifiers": [
+            "np"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "bitsandbytes.functional",
+          "specifiers": [
+            "bnb_F"
+          ]
+        },
+        {
+          "source": "neural_scope.hooks",
+          "specifiers": [
+            "find_mlp_down_proj"
+          ]
+        },
+        {
+          "source": "base64",
+          "specifiers": [
+            "base64"
+          ]
+        }
+      ],
+      "exports": [
+        "_fast_top2_svd",
+        "_align_subspace_2d",
+        "compute_2d_cortical_order",
+        "_extract_linear_weight_fp32",
+        "_find_up_proj",
+        "_normalize_columns",
+        "compute_model_weight_topology",
+        "compute_coactivation_topology",
+        "serialize_topology_payload"
+      ],
+      "totalLines": 436,
+      "hasStructuralAnalysis": true
+    },
+    "notebooks/colab_backend.ipynb": {
+      "filePath": "notebooks/colab_backend.ipynb",
+      "contentHash": "c63db2ce871a5b7c933d9b7a38c93e9039b8e89eb6cf8e3ef49581a253ca217e",
+      "functions": [],
+      "classes": [],
+      "imports": [],
+      "exports": [],
+      "totalLines": 450,
+      "hasStructuralAnalysis": false
+    },
+    "pyproject.toml": {
+      "filePath": "pyproject.toml",
+      "contentHash": "38dfb6369d88f191d4a395412776913629cf2840d94c37c57a38dc7111a22955",
+      "functions": [],
+      "classes": [],
+      "imports": [],
+      "exports": [],
+      "totalLines": 37,
+      "hasStructuralAnalysis": false
+    },
+    "tests/test_colab_proxy_and_hotswap.py": {
+      "filePath": "tests/test_colab_proxy_and_hotswap.py",
+      "contentHash": "a6467b834011087a7059d82f3f0cfde46324a365c9dd328fefaa878f28b3a19a",
+      "functions": [
+        {
+          "name": "_free_port",
+          "params": [],
+          "returnType": "int",
+          "exported": true,
+          "lineCount": 4
+        },
+        {
+          "name": "test_engine_spec_validation",
+          "params": [],
+          "exported": true,
+          "lineCount": 17
+        },
+        {
+          "name": "test_runtime_model_hotswap_rest_and_ws",
+          "params": [],
+          "exported": true,
+          "lineCount": 75
+        },
+        {
+          "name": "test_model_switch_disabled_and_token_auth",
+          "params": [],
+          "exported": true,
+          "lineCount": 27
+        },
+        {
+          "name": "test_normalize_upstream_urls",
+          "params": [],
+          "exported": true,
+          "lineCount": 11
+        },
+        {
+          "name": "test_split_dev_proxy_end_to_end",
+          "params": [],
+          "exported": true,
+          "lineCount": 100
+        },
+        {
+          "name": "test_colab_notebook_structure",
+          "params": [],
+          "exported": true,
+          "lineCount": 12
+        },
+        {
+          "name": "test_release_engine_memory_drops_pytorch_model_and_hooks",
+          "params": [],
+          "exported": true,
+          "lineCount": 17
+        }
+      ],
+      "classes": [],
+      "imports": [
+        {
+          "source": "json",
+          "specifiers": [
+            "json"
+          ]
+        },
+        {
+          "source": "pathlib",
+          "specifiers": [
+            "Path"
+          ]
+        },
+        {
+          "source": "socket",
+          "specifiers": [
+            "socket"
+          ]
+        },
+        {
+          "source": "threading",
+          "specifiers": [
+            "threading"
+          ]
+        },
+        {
+          "source": "time",
+          "specifiers": [
+            "time"
+          ]
+        },
+        {
+          "source": "fastapi.testclient",
+          "specifiers": [
+            "TestClient"
+          ]
+        },
+        {
+          "source": "httpx",
+          "specifiers": [
+            "httpx"
+          ]
+        },
+        {
+          "source": "pytest",
+          "specifiers": [
+            "pytest"
+          ]
+        },
+        {
+          "source": "uvicorn",
+          "specifiers": [
+            "uvicorn"
+          ]
+        },
+        {
+          "source": "neural_scope.engine",
+          "specifiers": [
+            "DemoInferenceEngine",
+            "DemoMoEInferenceEngine"
+          ]
+        },
+        {
+          "source": "neural_scope.manager",
+          "specifiers": [
+            "EngineSpec"
+          ]
+        },
+        {
+          "source": "neural_scope.protocol",
+          "specifiers": [
+            "unpack_frame"
+          ]
+        },
+        {
+          "source": "neural_scope.proxy",
+          "specifiers": [
+            "create_proxy_app",
+            "normalize_upstream_urls"
+          ]
+        },
+        {
+          "source": "neural_scope.server",
+          "specifiers": [
+            "create_app"
+          ]
+        },
+        {
+          "source": "gc",
+          "specifiers": [
+            "gc"
+          ]
+        },
+        {
+          "source": "weakref",
+          "specifiers": [
+            "weakref"
+          ]
+        },
+        {
+          "source": "neural_scope.manager",
+          "specifiers": [
+            "EngineSpec",
+            "build_engine",
+            "release_engine_memory"
+          ]
+        }
+      ],
+      "exports": [
+        "_free_port",
+        "test_engine_spec_validation",
+        "test_runtime_model_hotswap_rest_and_ws",
+        "test_model_switch_disabled_and_token_auth",
+        "test_normalize_upstream_urls",
+        "test_split_dev_proxy_end_to_end",
+        "test_colab_notebook_structure",
+        "test_release_engine_memory_drops_pytorch_model_and_hooks"
+      ],
+      "totalLines": 304,
+      "hasStructuralAnalysis": true
+    },
+    "tests/test_frontend.mjs": {
+      "filePath": "tests/test_frontend.mjs",
+      "contentHash": "e58285e89c619c6333327a486fe6e9f8a08c040a41cc269d0ae2fdfdf654e82a",
+      "functions": [
+        {
+          "name": "createMock2DContext",
+          "params": [],
+          "exported": false,
+          "lineCount": 82
+        },
+        {
+          "name": "createMockWebGL2Context",
+          "params": [],
+          "exported": false,
+          "lineCount": 160
+        },
+        {
+          "name": "matchesSelector",
+          "params": [
+            "el",
+            "sel"
+          ],
+          "exported": false,
+          "lineCount": 13
+        },
+        {
+          "name": "installGlobalEnv",
+          "params": [],
+          "exported": false,
+          "lineCount": 37
+        },
+        {
+          "name": "packBinaryFrame",
+          "params": [
+            "meta",
+            "neurons",
+            "attention"
+          ],
+          "exported": false,
+          "lineCount": 29
+        }
+      ],
+      "classes": [
+        {
+          "name": "MockClassList",
+          "methods": [
+            "constructor",
+            "_syncFromString",
+            "_toString",
+            "add",
+            "remove",
+            "toggle",
+            "contains"
+          ],
+          "properties": [],
+          "exported": false,
+          "lineCount": 37
+        },
+        {
+          "name": "MockEventTarget",
+          "methods": [
+            "constructor",
+            "addEventListener",
+            "dispatchEvent"
+          ],
+          "properties": [],
+          "exported": false,
+          "lineCount": 15
+        },
+        {
+          "name": "MockElement",
+          "methods": [
+            "constructor",
+            "options",
+            "className",
+            "className",
+            "childElementCount",
+            "innerHTML",
+            "innerHTML",
+            "appendChild",
+            "getBoundingClientRect",
+            "scrollIntoView",
+            "getContext",
+            "querySelector",
+            "querySelectorAll"
+          ],
+          "properties": [],
+          "exported": false,
+          "lineCount": 148
+        }
+      ],
+      "imports": [
+        {
+          "source": "node:assert/strict",
+          "specifiers": [
+            "assert"
+          ]
+        },
+        {
+          "source": "node:fs",
+          "specifiers": [
+            "fs"
+          ]
+        },
+        {
+          "source": "node:module",
+          "specifiers": [
+            "module"
+          ]
+        },
+        {
+          "source": "node:path",
+          "specifiers": [
+            "path"
+          ]
+        },
+        {
+          "source": "node:test",
+          "specifiers": [
+            "test"
+          ]
+        },
+        {
+          "source": "node:url",
+          "specifiers": [
+            "fileURLToPath",
+            "pathToFileURL"
+          ]
+        }
+      ],
+      "exports": [],
+      "totalLines": 2167,
+      "hasStructuralAnalysis": true
+    },
+    "tests/test_frontend_js.py": {
+      "filePath": "tests/test_frontend_js.py",
+      "contentHash": "9b621ebb7dd801ec2123b6f6de5307faa2774422b7cb2ef27cb1d24b30cb85f3",
+      "functions": [
+        {
+          "name": "test_frontend_static_markup_and_css_alignment",
+          "params": [],
+          "exported": true,
+          "lineCount": 49
+        },
+        {
+          "name": "test_frontend_node_suite",
+          "params": [],
+          "exported": true,
+          "lineCount": 16
+        }
+      ],
+      "classes": [],
+      "imports": [
+        {
+          "source": "shutil",
+          "specifiers": [
+            "shutil"
+          ]
+        },
+        {
+          "source": "subprocess",
+          "specifiers": [
+            "subprocess"
+          ]
+        },
+        {
+          "source": "pathlib",
+          "specifiers": [
+            "Path"
+          ]
+        },
+        {
+          "source": "pytest",
+          "specifiers": [
+            "pytest"
+          ]
+        },
+        {
+          "source": "fastapi.testclient",
+          "specifiers": [
+            "TestClient"
+          ]
+        },
+        {
+          "source": "neural_scope.engine",
+          "specifiers": [
+            "DemoMoEInferenceEngine"
+          ]
+        },
+        {
+          "source": "neural_scope.server",
+          "specifiers": [
+            "create_app"
+          ]
+        }
+      ],
+      "exports": [
+        "test_frontend_static_markup_and_css_alignment",
+        "test_frontend_node_suite"
+      ],
+      "totalLines": 86,
+      "hasStructuralAnalysis": true
+    },
+    "tests/test_hooks.py": {
+      "filePath": "tests/test_hooks.py",
+      "contentHash": "aec36e94de9bbe7d5aa6f30e8465aa2f21637068242670c75302c4da2d1d88f6",
+      "functions": [
+        {
+          "name": "test_tiny_qwen3_hooks_and_attention_streaming",
+          "params": [],
+          "exported": true,
+          "lineCount": 59
+        },
+        {
+          "name": "test_tiny_qwen3_moe_hooks_routing_and_attention_streaming",
+          "params": [],
+          "exported": true,
+          "lineCount": 79
+        },
+        {
+          "name": "test_hybrid_dense_and_moe_qwen3_layers",
+          "params": [],
+          "exported": true,
+          "lineCount": 57
+        },
+        {
+          "name": "test_logit_lens_matches_final_lm_head_and_respects_toggle",
+          "params": [],
+          "exported": true,
+          "lineCount": 99
+        },
+        {
+          "name": "test_token0_special_and_bos_detection",
+          "params": [],
+          "exported": true,
+          "lineCount": 59
+        },
+        {
+          "name": "test_logit_alignment_and_sampled_token_under_sampling_and_rep_penalty",
+          "params": [],
+          "exported": true,
+          "lineCount": 69
+        },
+        {
+          "name": "test_phi_final_layernorm_and_missing_final_norm_warning",
+          "params": [
+            "caplog"
+          ],
+          "exported": true,
+          "lineCount": 64
+        },
+        {
+          "name": "test_moe_router_variants_sigmoid_grouped_and_unflagged_renorm",
+          "params": [],
+          "exported": true,
+          "lineCount": 201
+        },
+        {
+          "name": "test_inkling2_loop_hooks_coda_lens_cache_isolation_and_pass_steering",
+          "params": [],
+          "exported": true,
+          "lineCount": 193
+        },
+        {
+          "name": "test_inkling2_loop_multimodal_wrapper_detection",
+          "params": [],
+          "exported": true,
+          "lineCount": 91
+        }
+      ],
+      "classes": [],
+      "imports": [
+        {
+          "source": "asyncio",
+          "specifiers": [
+            "asyncio"
+          ]
+        },
+        {
+          "source": "numpy",
+          "specifiers": [
+            "np"
+          ]
+        },
+        {
+          "source": "pytest",
+          "specifiers": [
+            "pytest"
+          ]
+        },
+        {
+          "source": "neural_scope.engine",
+          "specifiers": [
+            "GenerationConfig",
+            "LiveControls",
+            "PyTorchInferenceEngine",
+            "build_tiny_qwen3_moe_model",
+            "build_tiny_qwen_model"
+          ]
+        },
+        {
+          "source": "neural_scope.protocol",
+          "specifiers": [
+            "ActivationFrame"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "logging",
+          "specifiers": [
+            "logging"
+          ]
+        },
+        {
+          "source": "types",
+          "specifiers": [
+            "SimpleNamespace"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "torch.nn",
+          "specifiers": [
+            "nn"
+          ]
+        },
+        {
+          "source": "neural_scope.hooks",
+          "specifiers": [
+            "TransformerHookBank",
+            "find_final_norm"
+          ]
+        },
+        {
+          "source": "types",
+          "specifiers": [
+            "SimpleNamespace"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "torch.nn",
+          "specifiers": [
+            "nn"
+          ]
+        },
+        {
+          "source": "neural_scope.hooks",
+          "specifiers": [
+            "TransformerHookBank"
+          ]
+        },
+        {
+          "source": "asyncio",
+          "specifiers": [
+            "asyncio"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "neural_scope.engine",
+          "specifiers": [
+            "GenerationConfig",
+            "LiveControls",
+            "PyTorchInferenceEngine",
+            "SteeringManager",
+            "build_tiny_loop_moe_model"
+          ]
+        },
+        {
+          "source": "neural_scope.protocol",
+          "specifiers": [
+            "ActivationFrame"
+          ]
+        },
+        {
+          "source": "asyncio",
+          "specifiers": [
+            "asyncio"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "transformers.models.inkling2_loop",
+          "specifiers": [
+            "Inkling2LoopConfig",
+            "Inkling2LoopForConditionalGeneration",
+            "Inkling2LoopTextConfig"
+          ]
+        },
+        {
+          "source": "neural_scope.engine",
+          "specifiers": [
+            "GenerationConfig",
+            "LiveControls",
+            "PyTorchInferenceEngine",
+            "_ByteTokenizer"
+          ]
+        },
+        {
+          "source": "neural_scope.hooks",
+          "specifiers": [
+            "find_final_input",
+            "find_final_norm",
+            "find_transformer_layers"
+          ]
+        },
+        {
+          "source": "neural_scope.protocol",
+          "specifiers": [
+            "ActivationFrame"
+          ]
+        }
+      ],
+      "exports": [
+        "test_tiny_qwen3_hooks_and_attention_streaming",
+        "test_tiny_qwen3_moe_hooks_routing_and_attention_streaming",
+        "test_hybrid_dense_and_moe_qwen3_layers",
+        "test_logit_lens_matches_final_lm_head_and_respects_toggle",
+        "test_token0_special_and_bos_detection",
+        "test_logit_alignment_and_sampled_token_under_sampling_and_rep_penalty",
+        "test_phi_final_layernorm_and_missing_final_norm_warning",
+        "test_moe_router_variants_sigmoid_grouped_and_unflagged_renorm",
+        "test_inkling2_loop_hooks_coda_lens_cache_isolation_and_pass_steering",
+        "test_inkling2_loop_multimodal_wrapper_detection"
+      ],
+      "totalLines": 1008,
+      "hasStructuralAnalysis": true
+    },
+    "tests/test_protocol.py": {
+      "filePath": "tests/test_protocol.py",
+      "contentHash": "a9860b06838eec8294c374fbb05afff43dd39e13b24fb4daaf31601bea321607",
+      "functions": [
+        {
+          "name": "test_pack_unpack_roundtrip",
+          "params": [],
+          "exported": true,
+          "lineCount": 25
+        },
+        {
+          "name": "test_pack_unpack_moe_router_roundtrip",
+          "params": [],
+          "exported": true,
+          "lineCount": 37
+        },
+        {
+          "name": "test_invalid_magic_raises",
+          "params": [],
+          "exported": true,
+          "lineCount": 3
+        }
+      ],
+      "classes": [],
+      "imports": [
+        {
+          "source": "numpy",
+          "specifiers": [
+            "np"
+          ]
+        },
+        {
+          "source": "pytest",
+          "specifiers": [
+            "pytest"
+          ]
+        },
+        {
+          "source": "neural_scope.protocol",
+          "specifiers": [
+            "ActivationFrame",
+            "pack_frame",
+            "unpack_frame"
+          ]
+        }
+      ],
+      "exports": [
+        "test_pack_unpack_roundtrip",
+        "test_pack_unpack_moe_router_roundtrip",
+        "test_invalid_magic_raises"
+      ],
+      "totalLines": 78,
+      "hasStructuralAnalysis": true
+    },
+    "tests/test_quant_moe.py": {
+      "filePath": "tests/test_quant_moe.py",
+      "contentHash": "a8062a5ced9d913f10301a6ae37e7b73c3efa5094610171b3333d0ac7a29515c",
+      "functions": [
+        {
+          "name": "_make_tiny_qwen3_moe_bf16",
+          "params": [],
+          "returnType": "Qwen3MoeForCausalLM",
+          "exported": true,
+          "lineCount": 27
+        },
+        {
+          "name": "_bnb_4bit_cfg",
+          "params": [],
+          "returnType": "BitsAndBytesConfig",
+          "exported": true,
+          "lineCount": 7
+        },
+        {
+          "name": "test_param_element_size_reports_half_byte_for_device_map",
+          "params": [],
+          "exported": true,
+          "lineCount": 31
+        },
+        {
+          "name": "test_nf4_experts_3d_standalone_fidelity",
+          "params": [],
+          "exported": true,
+          "lineCount": 17
+        },
+        {
+          "name": "test_nf4_fused_moe_from_pretrained_and_hooks",
+          "params": [
+            "tmp_path"
+          ],
+          "exported": true,
+          "lineCount": 71
+        },
+        {
+          "name": "test_nf4_fused_moe_legacy_per_expert_safetensors_checkpoint",
+          "params": [
+            "tmp_path"
+          ],
+          "exported": true,
+          "lineCount": 58
+        },
+        {
+          "name": "test_nf4_experts_3d_inkling2_softcapped_swiglu_fidelity",
+          "params": [],
+          "exported": true,
+          "lineCount": 35
+        }
+      ],
+      "classes": [],
+      "imports": [
+        {
+          "source": "asyncio",
+          "specifiers": [
+            "asyncio"
+          ]
+        },
+        {
+          "source": "numpy",
+          "specifiers": [
+            "np"
+          ]
+        },
+        {
+          "source": "pytest",
+          "specifiers": [
+            "pytest"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "torch.nn.functional",
+          "specifiers": [
+            "F"
+          ]
+        },
+        {
+          "source": "safetensors.torch",
+          "specifiers": [
+            "save_file"
+          ]
+        },
+        {
+          "source": "transformers",
+          "specifiers": [
+            "AutoModelForCausalLM",
+            "BitsAndBytesConfig",
+            "Qwen3MoeConfig",
+            "Qwen3MoeForCausalLM"
+          ]
+        },
+        {
+          "source": "neural_scope.engine",
+          "specifiers": [
+            "GenerationConfig",
+            "LiveControls",
+            "PyTorchInferenceEngine",
+            "_ByteTokenizer"
+          ]
+        },
+        {
+          "source": "neural_scope.protocol",
+          "specifiers": [
+            "ActivationFrame"
+          ]
+        },
+        {
+          "source": "neural_scope.quant_moe",
+          "specifiers": [
+            "NF4Experts3D",
+            "enable_bnb_4bit_fused_moe"
+          ]
+        },
+        {
+          "source": "transformers.quantizers.auto",
+          "specifiers": [
+            "AutoHfQuantizer"
+          ]
+        },
+        {
+          "source": "neural_scope.engine",
+          "specifiers": [
+            "build_tiny_loop_moe_model"
+          ]
+        }
+      ],
+      "exports": [
+        "_make_tiny_qwen3_moe_bf16",
+        "_bnb_4bit_cfg",
+        "test_param_element_size_reports_half_byte_for_device_map",
+        "test_nf4_experts_3d_standalone_fidelity",
+        "test_nf4_fused_moe_from_pretrained_and_hooks",
+        "test_nf4_fused_moe_legacy_per_expert_safetensors_checkpoint",
+        "test_nf4_experts_3d_inkling2_softcapped_swiglu_fidelity"
+      ],
+      "totalLines": 283,
+      "hasStructuralAnalysis": true
+    },
+    "tests/test_sae.py": {
+      "filePath": "tests/test_sae.py",
+      "contentHash": "7076fcb7e43034d8211f550e92598a11b5a2c38806f7bd759276bb5de199ec3c",
+      "functions": [
+        {
+          "name": "test_sparse_autoencoder_architectures_and_steering_math",
+          "params": [],
+          "exported": true,
+          "lineCount": 72
+        },
+        {
+          "name": "test_load_sae_from_safetensors_and_npz_roundtrip",
+          "params": [
+            "tmp_path"
+          ],
+          "exported": true,
+          "lineCount": 59
+        },
+        {
+          "name": "test_tiny_pytorch_engine_sae_telemetry_and_causal_steering",
+          "params": [],
+          "exported": true,
+          "lineCount": 54
+        },
+        {
+          "name": "test_demo_engine_and_ws_sae_hotplug_and_steering",
+          "params": [],
+          "exported": true,
+          "lineCount": 88
+        },
+        {
+          "name": "test_demo_engines_ship_builtin_sae_concepts",
+          "params": [],
+          "exported": true,
+          "lineCount": 21
+        }
+      ],
+      "classes": [],
+      "imports": [
+        {
+          "source": "asyncio",
+          "specifiers": [
+            "asyncio"
+          ]
+        },
+        {
+          "source": "json",
+          "specifiers": [
+            "json"
+          ]
+        },
+        {
+          "source": "pathlib",
+          "specifiers": [
+            "Path"
+          ]
+        },
+        {
+          "source": "numpy",
+          "specifiers": [
+            "np"
+          ]
+        },
+        {
+          "source": "pytest",
+          "specifiers": [
+            "pytest"
+          ]
+        },
+        {
+          "source": "torch",
+          "specifiers": [
+            "torch"
+          ]
+        },
+        {
+          "source": "fastapi.testclient",
+          "specifiers": [
+            "TestClient"
+          ]
+        },
+        {
+          "source": "neural_scope.engine",
+          "specifiers": [
+            "DemoInferenceEngine",
+            "DemoMoEInferenceEngine",
+            "GenerationConfig",
+            "LiveControls",
+            "PyTorchInferenceEngine",
+            "build_tiny_qwen_model"
+          ]
+        },
+        {
+          "source": "neural_scope.manager",
+          "specifiers": [
+            "EngineManager"
+          ]
+        },
+        {
+          "source": "neural_scope.protocol",
+          "specifiers": [
+            "unpack_frame"
+          ]
+        },
+        {
+          "source": "neural_scope.sae",
+          "specifiers": [
+            "DemoSAEAnalyzer",
+            "SAESpec",
+            "SAESteeringManager",
+            "SparseAutoencoder",
+            "build_toy_sae",
+            "load_sae_from_spec"
+          ]
+        },
+        {
+          "source": "neural_scope.server",
+          "specifiers": [
+            "create_app"
+          ]
+        },
+        {
+          "source": "safetensors.torch",
+          "specifiers": [
+            "save_file"
+          ]
+        }
+      ],
+      "exports": [
+        "test_sparse_autoencoder_architectures_and_steering_math",
+        "test_load_sae_from_safetensors_and_npz_roundtrip",
+        "test_tiny_pytorch_engine_sae_telemetry_and_causal_steering",
+        "test_demo_engine_and_ws_sae_hotplug_and_steering",
+        "test_demo_engines_ship_builtin_sae_concepts"
+      ],
+      "totalLines": 337,
+      "hasStructuralAnalysis": true
+    },
+    "tests/test_server.py": {
+      "filePath": "tests/test_server.py",
+      "contentHash": "8e87aae7d72a6117af9089dcb292aea94b9eaf9c85c01b2a7c04f87f2862b301",
+      "functions": [
+        {
+          "name": "test_http_and_ws_demo_stream",
+          "params": [],
+          "exported": true,
+          "lineCount": 70
+        },
+        {
+          "name": "test_http_and_ws_demo_moe_stream",
+          "params": [],
+          "exported": true,
+          "lineCount": 78
+        },
+        {
+          "name": "test_ws_generate_forwards_repetition_penalty_and_validates_controls",
+          "params": [],
+          "exported": true,
+          "lineCount": 41
+        },
+        {
+          "name": "test_http_and_ws_demo_loop_stream_and_pass_switch",
+          "params": [],
+          "exported": true,
+          "lineCount": 80
+        }
+      ],
+      "classes": [],
+      "imports": [
+        {
+          "source": "json",
+          "specifiers": [
+            "json"
+          ]
+        },
+        {
+          "source": "fastapi.testclient",
+          "specifiers": [
+            "TestClient"
+          ]
+        },
+        {
+          "source": "neural_scope.engine",
+          "specifiers": [
+            "DemoInferenceEngine",
+            "DemoMoEInferenceEngine"
+          ]
+        },
+        {
+          "source": "neural_scope.protocol",
+          "specifiers": [
+            "unpack_frame"
+          ]
+        },
+        {
+          "source": "neural_scope.server",
+          "specifiers": [
+            "create_app"
+          ]
+        },
+        {
+          "source": "neural_scope.engine",
+          "specifiers": [
+            "DemoLoopMoEInferenceEngine"
+          ]
+        },
+        {
+          "source": "neural_scope.manager",
+          "specifiers": [
+            "MODEL_PRESETS"
+          ]
+        }
+      ],
+      "exports": [
+        "test_http_and_ws_demo_stream",
+        "test_http_and_ws_demo_moe_stream",
+        "test_ws_generate_forwards_repetition_penalty_and_validates_controls",
+        "test_http_and_ws_demo_loop_stream_and_pass_switch"
+      ],
+      "totalLines": 288,
+      "hasStructuralAnalysis": true
+    },
+    "tests/test_topology_steering_art.py": {
+      "filePath": "tests/test_topology_steering_art.py",
+      "contentHash": "9a5046978dbdb5265262cdcb1f2b0b8c398538f3c6663b60ab6fdb54851a87d7",
+      "functions": [
+        {
+          "name": "_decode_perm",
+          "params": [
+            "payload"
+          ],
+          "returnType": "np.ndarray",
+          "exported": true,
+          "lineCount": 6
+        },
+        {
+          "name": "test_2d_cortical_order_bijection_and_axes",
+          "params": [],
+          "exported": true,
+          "lineCount": 23
+        },
+        {
+          "name": "test_real_model_weight_topology_and_coactivation_clustering",
+          "params": [],
+          "exported": true,
+          "lineCount": 58
+        },
+        {
+          "name": "test_causal_pytorch_steering_excite_suppress_ablate_and_ema_freeze",
+          "params": [],
+          "exported": true,
+          "lineCount": 91
+        },
+        {
+          "name": "test_server_topology_api_and_ws_steering_and_coact",
+          "params": [],
+          "exported": true,
+          "lineCount": 88
+        },
+        {
+          "name": "test_art_studio_all_scenes_constellations_and_cli_flags",
+          "params": [],
+          "exported": true,
+          "lineCount": 77
+        }
+      ],
+      "classes": [],
+      "imports": [
+        {
+          "source": "asyncio",
+          "specifiers": [
+            "asyncio"
+          ]
+        },
+        {
+          "source": "base64",
+          "specifiers": [
+            "base64"
+          ]
+        },
+        {
+          "source": "json",
+          "specifiers": [
+            "json"
+          ]
+        },
+        {
+          "source": "numpy",
+          "specifiers": [
+            "np"
+          ]
+        },
+        {
+          "source": "fastapi.testclient",
+          "specifiers": [
+            "TestClient"
+          ]
+        },
+        {
+          "source": "neural_scope.art_engine",
+          "specifiers": [
+            "ART_SCENES",
+            "ArtStudioEngine"
+          ]
+        },
+        {
+          "source": "neural_scope.cli",
+          "specifiers": [
+            "build_parser"
+          ]
+        },
+        {
+          "source": "neural_scope.engine",
+          "specifiers": [
+            "DemoInferenceEngine",
+            "GenerationConfig",
+            "LiveControls",
+            "PyTorchInferenceEngine",
+            "build_tiny_qwen3_moe_model",
+            "build_tiny_qwen_model"
+          ]
+        },
+        {
+          "source": "neural_scope.protocol",
+          "specifiers": [
+            "ActivationFrame",
+            "unpack_frame"
+          ]
+        },
+        {
+          "source": "neural_scope.server",
+          "specifiers": [
+            "create_app"
+          ]
+        },
+        {
+          "source": "neural_scope.steering",
+          "specifiers": [
+            "SteeringManager"
+          ]
+        },
+        {
+          "source": "neural_scope.topology",
+          "specifiers": [
+            "SLAB_COLS",
+            "compute_2d_cortical_order",
+            "compute_coactivation_topology",
+            "serialize_topology_payload"
+          ]
+        }
+      ],
+      "exports": [
+        "_decode_perm",
+        "test_2d_cortical_order_bijection_and_axes",
+        "test_real_model_weight_topology_and_coactivation_clustering",
+        "test_causal_pytorch_steering_excite_suppress_ablate_and_ema_freeze",
+        "test_server_topology_api_and_ws_steering_and_coact",
+        "test_art_studio_all_scenes_constellations_and_cli_flags"
+      ],
+      "totalLines": 386,
+      "hasStructuralAnalysis": true
+    }
+  }
+}
