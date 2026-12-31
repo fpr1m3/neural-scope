@@ -2,7 +2,7 @@
   "version": "1.0.0",
   "analysis": {
     "version": 1,
-    "runId": "619baed3-2048-476a-ba8a-7a5b3e29940f",
+    "runId": "d1733cc5-5810-4b39-805b-e47cbfb45c64",
     "status": "complete",
     "expectedFiles": [
       ".agents/environment.json",
@@ -120,8 +120,8 @@
       "pytest"
     ],
     "description": "Real-time GPU-accelerated Mixture-of-Experts routing, neuron activation, Logit Lens, Sparse Autoencoder, Loop Transformer, and attention arc observatory for local LLMs (PyTorch CUDA/MPS/CPU + WebGL2/Canvas2D).",
-    "analyzedAt": "2026-12-31T16:09:14.814Z",
-    "gitCommitHash": "6021ff255bff456b12e80316d9f536fbeeabfda6"
+    "analyzedAt": "2026-12-31T17:37:49.874Z",
+    "gitCommitHash": "f36d36439636855c945d65f0fb7de4c8ba37a5e7"
   },
   "nodes": [
     {
