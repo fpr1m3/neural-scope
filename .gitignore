@@ -10,3 +10,14 @@ build/
 .DS_Store
 .env
 *.log
+
+# Understand-Anything workspace plugin (auto-installed by .agents/setup.sh)
+.agents/plugins/understand-anything/
+
+# Understand-Anything local scratch artifacts
+.ua/intermediate/
+.ua/cache/
+.ua/diff-overlay.json
+ml-wiki/.ua/intermediate/
+ml-wiki/.ua/cache/
+ml-wiki/.ua/diff-overlay.json

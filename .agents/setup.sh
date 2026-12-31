@@ -86,5 +86,71 @@ echo "[env-setup] Syncing neural-scope Python dev environment..."
 uv venv --allow-existing --quiet
 uv pip install --python .venv/bin/python --quiet -e ".[dev]"
 
-# 3. Verify toolchain
-echo "[env-setup] Ready: tailcat $(tailcat version) | $(.venv/bin/python -c 'import neural_scope; print("neural-scope", neural_scope.__version__)')"
+# 3. Install workspace-scoped Understand-Anything plugin
+UA_COMMIT="${UA_COMMIT:-c52a8315e7e6df3c56cac6313a3d3dd9cbd7900a}"
+UA_PLUGIN_DIR=".agents/plugins/understand-anything"
+
+install_understand_anything() {
+  if [ -f "$UA_PLUGIN_DIR/.ua-installed-commit" ] \
+    && [ "$(cat "$UA_PLUGIN_DIR/.ua-installed-commit")" = "$UA_COMMIT" ] \
+    && node "$UA_PLUGIN_DIR/scripts/check-core-build.mjs" >/dev/null 2>&1 \
+    && [ -f "$UA_PLUGIN_DIR/dist/index.js" ] \
+    && [ -d "$UA_PLUGIN_DIR/packages/viewer/dist" ]; then
+    echo "[env-setup] understand-anything already ready (${UA_COMMIT:0:7})"
+    return 0
+  fi
+
+  if ! command -v node >/dev/null 2>&1; then
+    echo "[env-setup] node is required to install Understand-Anything" >&2
+    return 1
+  fi
+
+  if ! command -v pnpm >/dev/null 2>&1; then
+    echo "[env-setup] Installing pnpm..."
+    if command -v corepack >/dev/null 2>&1; then
+      corepack enable && corepack prepare pnpm@latest --activate
+    else
+      npm install -g pnpm
+    fi
+  fi
+
+  local tmpdir extracted_root
+  tmpdir="$(mktemp -d)"
+  trap 'rm -rf "${tmpdir:-}"' RETURN
+
+  echo "[env-setup] Downloading Understand-Anything (${UA_COMMIT:0:7})..."
+  if ! curl -fsSL "https://github.com/KnowifyLab/Understand-Anything/archive/${UA_COMMIT}.tar.gz" -o "${tmpdir}/ua.tar.gz"; then
+    if command -v gh >/dev/null 2>&1; then
+      gh api "repos/KnowifyLab/Understand-Anything/tarball/${UA_COMMIT}" > "${tmpdir}/ua.tar.gz"
+    else
+      echo "[env-setup] Failed to download Understand-Anything archive" >&2
+      return 1
+    fi
+  fi
+
+  rm -rf "$UA_PLUGIN_DIR"
+  mkdir -p "$UA_PLUGIN_DIR"
+  tar -xzf "${tmpdir}/ua.tar.gz" -C "${tmpdir}"
+  extracted_root="$(find "${tmpdir}" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  cp -a "${extracted_root}/understand-anything-plugin/." "$UA_PLUGIN_DIR/"
+
+  echo "[env-setup] Installing and building Understand-Anything plugin..."
+  (
+    cd "$UA_PLUGIN_DIR"
+    grep -qxF "  '@tree-sitter-grammars/tree-sitter-hcl': true" pnpm-workspace.yaml \
+      || printf "  '@tree-sitter-grammars/tree-sitter-hcl': true\n" >> pnpm-workspace.yaml
+    grep -qxF "  tree-sitter-bash: true" pnpm-workspace.yaml \
+      || printf "  tree-sitter-bash: true\n" >> pnpm-workspace.yaml
+    pnpm install --frozen-lockfile || pnpm install
+    pnpm --filter @understand-anything/core build
+    pnpm run build
+    pnpm --filter understand-anything-viewer build
+  )
+  node "$UA_PLUGIN_DIR/scripts/check-core-build.mjs"
+  printf '%s\n' "$UA_COMMIT" > "$UA_PLUGIN_DIR/.ua-installed-commit"
+}
+
+install_understand_anything
+
+# 4. Verify toolchain
+echo "[env-setup] Ready: tailcat $(tailcat version) | $(.venv/bin/python -c 'import neural_scope; print("neural-scope", neural_scope.__version__)') | understand-anything (${UA_COMMIT:0:7})"
